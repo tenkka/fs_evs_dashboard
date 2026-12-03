@@ -1,6 +1,6 @@
 "use client";
 
-import type { PeriodType } from "@/lib/budgets";
+import type { PeriodType } from "@/lib/periods";
 
 function pad(n: number): string {
   return String(n).padStart(2, "0");

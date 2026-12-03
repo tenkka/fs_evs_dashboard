@@ -24,6 +24,10 @@
 .DS_Store
 *.pem
 
+# service account / admin credentials — never commit these
+*firebase-adminsdk*.json
+*service-account*.json
+
 # debug
 npm-debug.log*
 yarn-debug.log*

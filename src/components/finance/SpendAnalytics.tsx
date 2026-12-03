@@ -3,18 +3,14 @@
 import { useMemo, useState } from "react";
 import { DollarSign, UtensilsCrossed, SprayCan, Receipt } from "lucide-react";
 import clsx from "clsx";
-import {
-  useSpendingEntries,
-  COMMON_PLATFORMS,
-  spendGroupKeyFor,
-  SPEND_GRANULARITY_OPTIONS,
-  type SpendGranularity,
-} from "@/lib/weeklySpending";
+import { useSpendingEntries, COMMON_PLATFORMS, type SpendingEntry } from "@/lib/weeklySpending";
 import { useFacilityDocs } from "@/lib/firestoreFacilities";
+import { PERIOD_TYPES, type PeriodType, periodsInRange, defaultRangeFor, clampToRecentBuckets } from "@/lib/periods";
 import { StatTile } from "@/components/ui/StatTile";
 import { SpendTrendChart, type SpendTrendMode } from "@/components/charts/SpendTrendChart";
 import { SpendByCategoryChart } from "@/components/charts/SpendByCategoryChart";
-import { DateRangeSelect, DATE_RANGE_LABELS, inRange, type DateRange } from "@/components/ui/DateRangeFilter";
+import { DateRangePicker } from "@/components/ui/DateRangePicker";
+import { toDateKey } from "@/lib/timeFormat";
 
 const trendModes: { label: string; value: SpendTrendMode }[] = [
   { label: "Total", value: "total" },
@@ -43,43 +39,49 @@ function colorFor(name: string, fixedOrder: string[]): string {
   return CATEGORY_COLOR_RAMP[i >= 0 ? i % CATEGORY_COLOR_RAMP.length : CATEGORY_COLOR_RAMP.length - 1];
 }
 
+function sumInRange(entries: SpendingEntry[], start: string, end: string): SpendingEntry[] {
+  return entries.filter((e) => {
+    const key = toDateKey(e.createdAt);
+    return key >= start && key <= end;
+  });
+}
+
 export function SpendAnalytics({ facilityScope }: { facilityScope: string }) {
   const { entries: allEntries } = useSpendingEntries(facilityScope);
   const facilityDocs = useFacilityDocs();
   const [trendMode, setTrendMode] = useState<SpendTrendMode>("department");
-  const [range, setRange] = useState<DateRange>("month");
-  const [granularity, setGranularity] = useState<SpendGranularity>("week");
+  const [periodType, setPeriodType] = useState<PeriodType>("weekly");
+  const [range, setRange] = useState(defaultRangeFor("weekly"));
 
-  const entries = useMemo(() => (allEntries ?? []).filter((e) => inRange(e.createdAt, range)), [allEntries, range]);
+  const rawRanges = periodsInRange(periodType, range.start, range.end);
+  const { ranges, truncated } = clampToRecentBuckets(rawRanges);
 
   const trendData = useMemo(() => {
-    if (entries.length === 0) return [];
-    const byPeriod = new Map<string, { label: string; FS: number; EVS: number }>();
-    for (const e of entries) {
-      const { key, axisLabel } = spendGroupKeyFor(e.createdAt, granularity);
-      const existing = byPeriod.get(key) ?? { label: axisLabel, FS: 0, EVS: 0 };
-      existing[e.department] += e.amount;
-      byPeriod.set(key, existing);
-    }
-    return Array.from(byPeriod.entries())
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([, v]) => {
-        const FS = Math.round(v.FS * 100) / 100;
-        const EVS = Math.round(v.EVS * 100) / 100;
-        return { period: v.label, FS, EVS, total: Math.round((FS + EVS) * 100) / 100 };
-      });
-  }, [entries, granularity]);
+    return ranges.map((r) => {
+      const inPeriod = sumInRange(allEntries ?? [], r.start, r.end);
+      const FS = Math.round(inPeriod.filter((e) => e.department === "FS").reduce((sum, e) => sum + e.amount, 0) * 100) / 100;
+      const EVS = Math.round(inPeriod.filter((e) => e.department === "EVS").reduce((sum, e) => sum + e.amount, 0) * 100) / 100;
+      return { period: r.axisLabel, FS, EVS, total: Math.round((FS + EVS) * 100) / 100 };
+    });
+  }, [allEntries, ranges]);
+
+  // Breakdown charts (platform, facility) and stat tiles total the whole selected range — the
+  // trend above is what shows the breakdown within it.
+  const rangeEntries = useMemo(
+    () => sumInRange(allEntries ?? [], toDateKey(range.start), toDateKey(range.end)),
+    [allEntries, range]
+  );
 
   const platformData = useMemo(() => {
-    if (entries.length === 0) return [];
+    if (rangeEntries.length === 0) return [];
     const totals = new Map<string, number>();
-    for (const e of entries) {
+    for (const e of rangeEntries) {
       totals.set(e.platform, (totals.get(e.platform) ?? 0) + e.amount);
     }
     return Array.from(totals.entries())
       .map(([name, amount]) => ({ name, amount: Math.round(amount * 100) / 100, color: colorFor(name, COMMON_PLATFORMS) }))
       .sort((a, b) => b.amount - a.amount);
-  }, [entries]);
+  }, [rangeEntries]);
 
   const facilityOrder = useMemo(
     () => Object.values(facilityDocs ?? {}).map((f) => f.id).sort((a, b) => (facilityDocs?.[a]?.name ?? a).localeCompare(facilityDocs?.[b]?.name ?? b)),
@@ -87,9 +89,9 @@ export function SpendAnalytics({ facilityScope }: { facilityScope: string }) {
   );
 
   const facilityData = useMemo(() => {
-    if (entries.length === 0 || facilityScope !== "all") return [];
+    if (rangeEntries.length === 0 || facilityScope !== "all") return [];
     const totals = new Map<string, number>();
-    for (const e of entries) {
+    for (const e of rangeEntries) {
       totals.set(e.facility, (totals.get(e.facility) ?? 0) + e.amount);
     }
     return Array.from(totals.entries())
@@ -99,66 +101,71 @@ export function SpendAnalytics({ facilityScope }: { facilityScope: string }) {
         color: colorFor(id, facilityOrder),
       }))
       .sort((a, b) => b.amount - a.amount);
-  }, [entries, facilityDocs, facilityOrder, facilityScope]);
+  }, [rangeEntries, facilityDocs, facilityOrder, facilityScope]);
 
   if (!allEntries || allEntries.length === 0) return null;
 
-  const periodTotal = entries.reduce((sum, e) => sum + e.amount, 0);
-  const fsTotal = entries.filter((e) => e.department === "FS").reduce((sum, e) => sum + e.amount, 0);
-  const evsTotal = entries.filter((e) => e.department === "EVS").reduce((sum, e) => sum + e.amount, 0);
+  const periodTotal = rangeEntries.reduce((sum, e) => sum + e.amount, 0);
+  const fsTotal = rangeEntries.filter((e) => e.department === "FS").reduce((sum, e) => sum + e.amount, 0);
+  const evsTotal = rangeEntries.filter((e) => e.department === "EVS").reduce((sum, e) => sum + e.amount, 0);
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-sm font-medium text-text-primary">Spending Analytics</h2>
-        <DateRangeSelect value={range} onChange={setRange} />
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex gap-1 rounded-md border border-border-hairline p-1">
+            {PERIOD_TYPES.map((p) => (
+              <button
+                key={p.value}
+                onClick={() => setPeriodType(p.value)}
+                className={clsx(
+                  "rounded px-2.5 py-1 text-xs font-medium transition-colors",
+                  periodType === p.value ? "bg-series-1 text-white" : "text-text-secondary hover:bg-surface-2"
+                )}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+          <DateRangePicker start={range.start} end={range.end} onChange={setRange} />
+        </div>
       </div>
 
+      <p className="text-xs text-text-muted">
+        {ranges.length} {PERIOD_TYPES.find((p) => p.value === periodType)!.label.toLowerCase()} period{ranges.length === 1 ? "" : "s"}
+        {truncated ? ` (showing the most recent ${ranges.length} — narrow the range or pick a coarser breakdown to see more)` : ""}
+      </p>
+
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatTile label={`Total — ${DATE_RANGE_LABELS[range]}`} value={formatCurrency(periodTotal)} icon={DollarSign} />
+        <StatTile label="Total" value={formatCurrency(periodTotal)} icon={DollarSign} />
         <StatTile label="Food Service" value={formatCurrency(fsTotal)} icon={UtensilsCrossed} />
         <StatTile label="Environmental Services" value={formatCurrency(evsTotal)} icon={SprayCan} />
-        <StatTile label="Logged Entries" value={String(entries.length)} icon={Receipt} />
+        <StatTile label="Logged Entries" value={String(rangeEntries.length)} icon={Receipt} />
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="rounded-lg border border-border-hairline bg-surface-1 p-4 lg:col-span-2">
           <div className="mb-1 flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h2 className="text-sm font-medium text-text-primary">Spend by {granularity}</h2>
+              <h2 className="text-sm font-medium text-text-primary">Spend by {PERIOD_TYPES.find((p) => p.value === periodType)!.label.toLowerCase()}</h2>
               <p className="text-xs text-text-muted">
-                {trendMode === "total" ? "Combined total" : "Food Service vs. Environmental Services"}, by {granularity} logged
+                {trendMode === "total" ? "Combined total" : "Food Service vs. Environmental Services"}, per period
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex gap-1 rounded-md border border-border-hairline p-1">
-                {SPEND_GRANULARITY_OPTIONS.map((g) => (
-                  <button
-                    key={g.value}
-                    onClick={() => setGranularity(g.value)}
-                    className={clsx(
-                      "rounded px-2.5 py-1 text-xs font-medium transition-colors",
-                      granularity === g.value ? "bg-series-1 text-white" : "text-text-secondary hover:bg-surface-2"
-                    )}
-                  >
-                    {g.label}
-                  </button>
-                ))}
-              </div>
-              <div className="flex gap-1 rounded-md border border-border-hairline p-1">
-                {trendModes.map((m) => (
-                  <button
-                    key={m.value}
-                    onClick={() => setTrendMode(m.value)}
-                    className={clsx(
-                      "rounded px-2.5 py-1 text-xs font-medium transition-colors",
-                      trendMode === m.value ? "bg-series-1 text-white" : "text-text-secondary hover:bg-surface-2"
-                    )}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
+            <div className="flex gap-1 rounded-md border border-border-hairline p-1">
+              {trendModes.map((m) => (
+                <button
+                  key={m.value}
+                  onClick={() => setTrendMode(m.value)}
+                  className={clsx(
+                    "rounded px-2.5 py-1 text-xs font-medium transition-colors",
+                    trendMode === m.value ? "bg-series-1 text-white" : "text-text-secondary hover:bg-surface-2"
+                  )}
+                >
+                  {m.label}
+                </button>
+              ))}
             </div>
           </div>
           <SpendTrendChart data={trendData} mode={trendMode} />
@@ -167,7 +174,7 @@ export function SpendAnalytics({ facilityScope }: { facilityScope: string }) {
         <div className="rounded-lg border border-border-hairline bg-surface-1 p-4">
           <div className="mb-1">
             <h2 className="text-sm font-medium text-text-primary">Spend by platform</h2>
-            <p className="text-xs text-text-muted">Total logged per vendor</p>
+            <p className="text-xs text-text-muted">Across the selected range</p>
           </div>
           <SpendByCategoryChart data={platformData} />
         </div>
@@ -177,7 +184,7 @@ export function SpendAnalytics({ facilityScope }: { facilityScope: string }) {
         <div className="rounded-lg border border-border-hairline bg-surface-1 p-4">
           <div className="mb-1">
             <h2 className="text-sm font-medium text-text-primary">Spend by facility</h2>
-            <p className="text-xs text-text-muted">Total logged across all facilities</p>
+            <p className="text-xs text-text-muted">Across the selected range, all facilities</p>
           </div>
           <SpendByCategoryChart data={facilityData} />
         </div>

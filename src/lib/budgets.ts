@@ -4,15 +4,10 @@ import { useEffect, useState } from "react";
 import { addDoc, collection, doc, limit, onSnapshot, orderBy, query, setDoc, where, Timestamp } from "firebase/firestore";
 import { db } from "./firebase";
 import { toDateKey, currentWeekDates } from "./timeFormat";
+import { PERIOD_TYPES, type PeriodType } from "./periods";
 
-export type PeriodType = "weekly" | "monthly" | "quarterly" | "yearly";
-
-export const PERIOD_TYPES: { label: string; value: PeriodType }[] = [
-  { label: "Weekly", value: "weekly" },
-  { label: "Monthly", value: "monthly" },
-  { label: "Quarterly", value: "quarterly" },
-  { label: "Yearly", value: "yearly" },
-];
+export { PERIOD_TYPES };
+export type { PeriodType };
 
 export type BudgetSection = "spending" | "labor" | "hours";
 

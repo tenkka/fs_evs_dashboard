@@ -4,9 +4,9 @@ import { useState } from "react";
 import clsx from "clsx";
 import { Loader2, TriangleAlert, Check } from "lucide-react";
 import { useBudgetTargets, saveBudgetTarget, targetFor, PERIOD_TYPES, type PeriodType, type BudgetSection } from "@/lib/budgets";
-import { periodDateRange } from "@/lib/budgetActuals";
+import { periodDateRange } from "@/lib/periods";
 import { useAuthedUser } from "@/lib/UserContext";
-import { SlotPicker, defaultSlotPickerState, referenceDateFor } from "@/components/budget/SlotPicker";
+import { SlotPicker, defaultSlotPickerState, referenceDateFor } from "@/components/ui/SlotPicker";
 
 const SECTION_FIELD_LABEL: Record<BudgetSection, string> = {
   spending: "Spending Budget ($)",

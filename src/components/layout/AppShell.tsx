@@ -6,6 +6,7 @@ import { Loader2, ShieldAlert, LogOut, TriangleAlert } from "lucide-react";
 import { useUser } from "@/lib/UserContext";
 import { homePathForRole } from "@/lib/auth";
 import { Sidebar } from "./Sidebar";
+import { AssistantFab } from "@/components/assistant/AssistantFab";
 
 function FullPageMessage({ children }: { children: React.ReactNode }) {
   return (
@@ -142,6 +143,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     <div className="flex min-h-screen flex-1">
       <Sidebar />
       <div className="flex min-h-screen flex-1 flex-col">{children}</div>
+      <AssistantFab />
     </div>
   );
 }

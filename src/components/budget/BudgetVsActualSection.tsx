@@ -3,19 +3,13 @@
 import { useState } from "react";
 import clsx from "clsx";
 import { Loader2, TriangleAlert, DollarSign, Clock, Banknote } from "lucide-react";
-import { useBudgetTargets, targetFor, BUDGET_SECTIONS, PERIOD_TYPES, type PeriodType, type BudgetSection } from "@/lib/budgets";
-import {
-  useActualMoneySeries,
-  useActualLaborCostSeries,
-  useActualHoursSeries,
-  periodSeriesRanges,
-  SERIES_LENGTH,
-  type DateRangeKeys,
-} from "@/lib/budgetActuals";
+import { useBudgetTargets, targetFor, BUDGET_SECTIONS, type BudgetSection } from "@/lib/budgets";
+import { useActualMoneySeries, useActualLaborCostSeries, useActualHoursSeries, type DateRangeKeys } from "@/lib/budgetActuals";
+import { PERIOD_TYPES, type PeriodType, periodsInRange, defaultRangeFor, clampToRecentBuckets } from "@/lib/periods";
 import { StatTile } from "@/components/ui/StatTile";
 import { BudgetVsActualChart, type BudgetVsActualPoint } from "@/components/charts/BudgetVsActualChart";
 import { BudgetBarDetail } from "@/components/budget/BudgetBarDetail";
-import { SlotPicker, defaultSlotPickerState, slotPickerStateFor, referenceDateFor } from "@/components/budget/SlotPicker";
+import { DateRangePicker } from "@/components/ui/DateRangePicker";
 
 const SECTION_ICON: Record<BudgetSection, typeof DollarSign> = { spending: DollarSign, labor: Banknote, hours: Clock };
 
@@ -29,17 +23,19 @@ function formatVariance(diff: number, isMoney: boolean): string {
   return `${magnitude} ${diff > 0 ? "over" : "under"}`;
 }
 
-/** The Budget page's landing view — a trend curve of the chosen section's target vs. real UKG/logged actuals. A time-slot picker anchors the window: the curve shows that instance plus its lead-up history, and the stat cards below reflect exactly that instance. */
+/** The Budget page's landing view — a trend curve of the chosen section's target vs. real UKG/logged actuals, broken down weekly/monthly/quarterly/yearly across a viewer-picked date range. The stat cards below sum the target and the actual across that whole range. */
 export function BudgetVsActualSection({ facility, section }: { facility: string; section: BudgetSection }) {
   const [periodType, setPeriodType] = useState<PeriodType>("weekly");
-  const [slotState, setSlotState] = useState(defaultSlotPickerState());
+  const [range, setRange] = useState(defaultRangeFor("weekly"));
   const [detailRange, setDetailRange] = useState<DateRangeKeys | null>(null);
   const { targets, error: targetsError } = useBudgetTargets(facility);
 
-  const referenceDate = referenceDateFor(periodType, slotState);
-  const moneySeries = useActualMoneySeries(facility, periodType);
-  const laborSeries = useActualLaborCostSeries(facility, periodType, section === "labor");
-  const hoursSeries = useActualHoursSeries(facility, periodType, section === "hours");
+  const rawRanges = periodsInRange(periodType, range.start, range.end);
+  const { ranges, truncated } = clampToRecentBuckets(rawRanges);
+
+  const moneySeries = useActualMoneySeries(facility, ranges);
+  const laborSeries = useActualLaborCostSeries(facility, ranges, section === "labor");
+  const hoursSeries = useActualHoursSeries(facility, ranges, section === "hours");
 
   if (targetsError) {
     return (
@@ -65,23 +61,20 @@ export function BudgetVsActualSection({ facility, section }: { facility: string;
   const Icon = SECTION_ICON[section];
   const isMoney = section !== "hours";
 
-  const ranges = periodSeriesRanges(periodType, SERIES_LENGTH[periodType], referenceDate);
-  const selectedRange = ranges[ranges.length - 1];
-
   const actualSeries = section === "spending" ? moneySeries : section === "labor" ? laborSeries.series : hoursSeries.series;
 
   const seriesLoading = section === "labor" ? laborSeries.loading || !actualSeries : section === "hours" ? hoursSeries.loading || !actualSeries : !actualSeries;
   const seriesError = section === "labor" ? laborSeries.error : section === "hours" ? hoursSeries.error : null;
 
-  const chartData: BudgetVsActualPoint[] = ranges.map((range, i) => ({
-    name: range.axisLabel,
-    budget: targetFor(targets, periodType, section, range.start),
+  const chartData: BudgetVsActualPoint[] = ranges.map((r, i) => ({
+    name: r.axisLabel,
+    budget: targetFor(targets, periodType, section, r.start),
     actual: actualSeries?.[i]?.value ?? 0,
   }));
 
-  const selectedTarget = targetFor(targets, periodType, section, selectedRange.start);
-  const selectedActual = actualSeries?.[ranges.length - 1]?.value ?? null;
-  const diff = selectedActual !== null ? Math.round((selectedActual - selectedTarget) * 10) / 10 : null;
+  const totalBudget = ranges.reduce((sum, r) => sum + targetFor(targets, periodType, section, r.start), 0);
+  const totalActual = actualSeries?.reduce((sum, p) => sum + p.value, 0) ?? null;
+  const diff = totalActual !== null ? Math.round((totalActual - totalBudget) * 10) / 10 : null;
 
   return (
     <div className="space-y-4">
@@ -95,10 +88,7 @@ export function BudgetVsActualSection({ facility, section }: { facility: string;
             {PERIOD_TYPES.map((p) => (
               <button
                 key={p.value}
-                onClick={() => {
-                  setPeriodType(p.value);
-                  setSlotState(slotPickerStateFor(p.value, referenceDate));
-                }}
+                onClick={() => setPeriodType(p.value)}
                 className={clsx(
                   "rounded px-2.5 py-1 text-xs font-medium transition-colors",
                   periodType === p.value ? "bg-series-1 text-white" : "text-text-secondary hover:bg-surface-2"
@@ -108,11 +98,14 @@ export function BudgetVsActualSection({ facility, section }: { facility: string;
               </button>
             ))}
           </div>
-          <SlotPicker period={periodType} state={slotState} onChange={setSlotState} />
+          <DateRangePicker start={range.start} end={range.end} onChange={setRange} />
         </div>
       </div>
 
-      <p className="text-xs text-text-muted">Showing {selectedRange.label} and the {ranges.length - 1} periods before it.</p>
+      <p className="text-xs text-text-muted">
+        {ranges.length} {PERIOD_TYPES.find((p) => p.value === periodType)!.label.toLowerCase()} period{ranges.length === 1 ? "" : "s"}
+        {truncated ? ` (showing the most recent ${ranges.length} — narrow the range or pick a coarser breakdown to see more)` : ""}
+      </p>
 
       <div className="rounded-lg border border-border-hairline bg-surface-1 p-4">
         {seriesError ? (
@@ -122,14 +115,7 @@ export function BudgetVsActualSection({ facility, section }: { facility: string;
             <Loader2 className="h-5 w-5 animate-spin text-text-muted" />
           </div>
         ) : (
-          <BudgetVsActualChart
-            data={chartData}
-            metric={isMoney ? "money" : "hours"}
-            onActualBarClick={(i) => {
-              setSlotState(slotPickerStateFor(periodType, new Date(`${ranges[i].start}T00:00:00`)));
-              setDetailRange(ranges[i]);
-            }}
-          />
+          <BudgetVsActualChart data={chartData} metric={isMoney ? "money" : "hours"} onActualBarClick={(i) => setDetailRange(ranges[i])} />
         )}
       </div>
 
@@ -142,8 +128,8 @@ export function BudgetVsActualSection({ facility, section }: { facility: string;
           </div>
         ) : (
           <>
-            <StatTile label="Budget" value={isMoney ? formatMoney(selectedTarget) : `${selectedTarget} hrs`} icon={Icon} />
-            <StatTile label="Actual" value={isMoney ? formatMoney(selectedActual ?? 0) : `${selectedActual ?? 0} hrs`} icon={Icon} />
+            <StatTile label="Budget" value={isMoney ? formatMoney(totalBudget) : `${totalBudget} hrs`} icon={Icon} />
+            <StatTile label="Actual" value={isMoney ? formatMoney(totalActual ?? 0) : `${totalActual ?? 0} hrs`} icon={Icon} />
             <StatTile label="Variance" value={diff === null ? "—" : formatVariance(diff, isMoney)} icon={Icon} />
           </>
         )}

@@ -1,10 +1,10 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import clsx from "clsx";
-import { Loader2, TriangleAlert, DollarSign } from "lucide-react";
+import { ChevronLeft, ChevronRight, Loader2, TriangleAlert, DollarSign } from "lucide-react";
 import type { Persona, Role } from "@/lib/auth";
 import { roleLabels } from "@/lib/auth";
 import { facilityScopeName } from "@/lib/facilities";
@@ -27,6 +27,8 @@ const roleBadgeClass: Record<Role, string> = {
   admin: "bg-series-7/10 text-series-7",
 };
 
+const PAGE_SIZE = 20;
+
 export function EmployeeDirectory({
   users,
   loading,
@@ -39,6 +41,7 @@ export function EmployeeDirectory({
   facilityScope: string;
 }) {
   const [filter, setFilter] = useState<StaffRole | "All">("All");
+  const [page, setPage] = useState(0);
   const facilityDocs = useFacilityDocs();
   const { persona } = useAuthedUser();
   const router = useRouter();
@@ -46,6 +49,14 @@ export function EmployeeDirectory({
   const rows = useMemo(() => {
     return (users ?? []).filter((u) => filter === "All" || u.role === filter);
   }, [users, filter]);
+
+  const pageCount = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+
+  useEffect(() => {
+    Promise.resolve().then(() => setPage(0));
+  }, [filter, users]);
+
+  const pagedRows = useMemo(() => rows.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE), [rows, page]);
 
   const showFacilityColumn = facilityScope === "all";
   // Pay statements are sensitive compensation data — only Admins get this column, not Managers.
@@ -115,7 +126,7 @@ export function EmployeeDirectory({
             </tr>
           </thead>
           <tbody>
-            {rows.map((u) => (
+            {pagedRows.map((u) => (
               <tr
                 key={u.id}
                 onClick={() => router.push(`/employees/${encodeURIComponent(u.id)}`)}
@@ -171,6 +182,32 @@ export function EmployeeDirectory({
           </tbody>
         </table>
       </div>
+
+      {rows.length > 0 && (
+        <div className="flex items-center justify-between gap-3 border-t border-border-hairline p-3">
+          <p className="text-xs text-text-muted">
+            Page {page + 1} of {pageCount}
+          </p>
+          <div className="flex gap-2">
+            <button
+              onClick={() => setPage((p) => Math.max(0, p - 1))}
+              disabled={page <= 0}
+              className="flex items-center gap-1 rounded-md border border-border-hairline px-2.5 py-1.5 text-xs font-medium text-text-secondary hover:bg-surface-2 disabled:opacity-40"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              Previous
+            </button>
+            <button
+              onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}
+              disabled={page >= pageCount - 1}
+              className="flex items-center gap-1 rounded-md border border-border-hairline px-2.5 py-1.5 text-xs font-medium text-text-secondary hover:bg-surface-2 disabled:opacity-40"
+            >
+              Next
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,93 +1,45 @@
 "use client";
 
-import { useMemo } from "react";
-import { Users, UserCheck, CalendarClock, AlertTriangle, Clock, TriangleAlert, Loader2 } from "lucide-react";
+import { useState } from "react";
+import clsx from "clsx";
+import { Users, DollarSign, Banknote, CalendarClock, TriangleAlert, Loader2 } from "lucide-react";
 import { Header } from "@/components/layout/Header";
 import { RequireRole } from "@/components/auth/RequireRole";
 import { StatTile } from "@/components/ui/StatTile";
-import { AttendanceTrendChart } from "@/components/charts/AttendanceTrendChart";
 import { LaborHoursChart } from "@/components/charts/LaborHoursChart";
 import { StaffByRoleChart } from "@/components/charts/StaffByRoleChart";
-import { useFacilityUsers } from "@/lib/firestoreUsers";
-import { useAllAttendance } from "@/lib/attendance";
-import { useAllShifts, shiftDurationMinutes } from "@/lib/shifts";
-import { currentWeekDates, toDateKey, formatTimeOfDay } from "@/lib/timeFormat";
-import { roleLabels } from "@/lib/auth";
 import { useAuthedUser } from "@/lib/UserContext";
 import { facilityScopeName } from "@/lib/facilities";
-import { AssistantWidget } from "@/components/assistant/AssistantWidget";
+import { PERIOD_TYPES, type PeriodType, defaultRangeFor } from "@/lib/periods";
+import { DateRangePicker } from "@/components/ui/DateRangePicker";
+import { useDashboardMetrics } from "@/lib/dashboardSnapshot";
 
-const TREND_DAYS = 14;
+function formatMoney(amount: number): string {
+  return amount.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+}
 
 export default function OverviewPage() {
   const { facilityScope } = useAuthedUser();
-  const { users, error: usersError } = useFacilityUsers(facilityScope);
-  const { sessions, error: attendanceError } = useAllAttendance();
-  const { shifts, error: shiftsError } = useAllShifts();
 
-  // Admins aren't part of the schedulable/working roster shown here.
-  const staff = useMemo(() => (users ?? []).filter((u) => u.role === "employee" || u.role === "manager"), [users]);
-  const staffById = useMemo(() => new Map(staff.map((u) => [u.id, u])), [staff]);
-  const staffIds = useMemo(() => new Set(staff.map((u) => u.id)), [staff]);
+  const [periodType, setPeriodType] = useState<PeriodType>("weekly");
+  const [range, setRange] = useState(defaultRangeFor("weekly"));
 
-  const scopedSessions = useMemo(() => (sessions ?? []).filter((s) => staffIds.has(s.uid)), [sessions, staffIds]);
-  const scopedShifts = useMemo(() => (shifts ?? []).filter((s) => staffIds.has(s.uid)), [shifts, staffIds]);
-
-  const week = useMemo(() => currentWeekDates(), []);
-  const todayKey = toDateKey(new Date());
-
-  const workedTodayIds = useMemo(
-    () => new Set(scopedSessions.filter((s) => toDateKey(s.clockIn) === todayKey).map((s) => s.uid)),
-    [scopedSessions, todayKey]
-  );
-  const todaysShifts = useMemo(() => scopedShifts.filter((s) => s.date === todayKey), [scopedShifts, todayKey]);
-  const scheduledTodayIds = useMemo(() => new Set(todaysShifts.map((s) => s.uid)), [todaysShifts]);
-  const notYetClockedIn = useMemo(
-    () => todaysShifts.filter((s) => !workedTodayIds.has(s.uid)).sort((a, b) => a.start.localeCompare(b.start)),
-    [todaysShifts, workedTodayIds]
-  );
-
-  const trendData = useMemo(() => {
-    return Array.from({ length: TREND_DAYS }, (_, i) => {
-      const d = new Date();
-      d.setDate(d.getDate() - (TREND_DAYS - 1 - i));
-      const key = toDateKey(d);
-      const count = new Set(scopedSessions.filter((s) => toDateKey(s.clockIn) === key).map((s) => s.uid)).size;
-      return { date: d.toLocaleDateString("en-US", { month: "short", day: "numeric" }), count };
-    });
-  }, [scopedSessions]);
-
-  const laborData = useMemo(
-    () =>
-      week.map((day) => {
-        const minutes = scopedShifts
-          .filter((s) => s.date === day.date)
-          .reduce((sum, s) => sum + shiftDurationMinutes(s.start, s.end), 0);
-        return { day: day.dayLabel, hours: Math.round((minutes / 60) * 10) / 10 };
-      }),
-    [scopedShifts, week]
-  );
-
-  const roleData = useMemo(
-    () => [
-      { role: roleLabels.employee, count: staff.filter((u) => u.role === "employee").length },
-      { role: roleLabels.manager, count: staff.filter((u) => u.role === "manager").length },
-    ],
-    [staff]
-  );
-
-  const totalStaff = staff.length;
-  const onShiftToday = workedTodayIds.size;
-  const yesterdayCount = trendData.length >= 2 ? trendData[trendData.length - 2].count : undefined;
-  const attendanceRate =
-    scheduledTodayIds.size === 0
-      ? null
-      : Math.round(([...scheduledTodayIds].filter((id) => workedTodayIds.has(id)).length / scheduledTodayIds.size) * 100);
-  const weekDateKeys = useMemo(() => new Set(week.map((d) => d.date)), [week]);
-  const shiftsThisWeek = useMemo(() => scopedShifts.filter((s) => weekDateKeys.has(s.date)).length, [scopedShifts, weekDateKeys]);
-
-  const error = usersError ?? attendanceError ?? shiftsError;
-  const loading = !error && (users === null || sessions === null || shifts === null);
+  const {
+    ranges,
+    truncated,
+    totalStaff,
+    roleData,
+    shiftsThisWeek,
+    laborData,
+    currentSpend,
+    spendDelta,
+    currentLaborCost,
+    laborCostDelta,
+    laborCostLoading,
+    laborCostError,
+    loading,
+    error,
+  } = useDashboardMetrics(facilityScope, periodType, range);
 
   return (
     <>
@@ -101,7 +53,7 @@ export default function OverviewPage() {
               <p className="text-sm font-medium text-text-primary">Couldn&apos;t load the dashboard</p>
               <p className="max-w-sm text-sm text-text-muted">
                 {error === "permission-denied"
-                  ? "Firestore denied reading the users, attendance, or shifts collection. Make sure each allows read access to signed-in users."
+                  ? "Firestore denied reading the users, shifts, or spending collection. Make sure each allows read access to signed-in users."
                   : `Error: ${error}`}
               </p>
             </div>
@@ -114,64 +66,56 @@ export default function OverviewPage() {
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <StatTile label="Total Staff" value={String(totalStaff)} icon={Users} />
                 <StatTile
-                  label="On Shift Today"
-                  value={String(onShiftToday)}
-                  icon={UserCheck}
-                  delta={yesterdayCount !== undefined ? onShiftToday - yesterdayCount : undefined}
-                  deltaLabel="vs. yesterday"
+                  label={`Spend — ${ranges[ranges.length - 1]?.label ?? "this period"}`}
+                  value={formatMoney(currentSpend)}
+                  icon={DollarSign}
+                  delta={spendDelta}
+                  deltaLabel="vs. last period"
+                  goodDirection="down"
                 />
-                <StatTile label="Attendance Rate" value={attendanceRate === null ? "—" : `${attendanceRate}%`} icon={UserCheck} />
+                <StatTile
+                  label={`Labor Cost — ${ranges[ranges.length - 1]?.label ?? "this period"}`}
+                  value={laborCostError ? "—" : laborCostLoading || currentLaborCost === null ? "…" : formatMoney(currentLaborCost)}
+                  icon={Banknote}
+                  delta={laborCostError ? undefined : laborCostDelta}
+                  deltaLabel="vs. last period"
+                  goodDirection="down"
+                />
                 <StatTile label="Shifts This Week" value={String(shiftsThisWeek)} icon={CalendarClock} />
               </div>
 
-              <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-                <div className="rounded-lg border border-border-hairline bg-surface-1 p-4 lg:col-span-2">
-                  <div className="mb-1">
-                    <h2 className="text-sm font-medium text-text-primary">Employees clocked in — last 14 days</h2>
-                    <p className="text-xs text-text-muted">Distinct staff with an attendance record, per day</p>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-sm font-medium text-text-primary">Trends</h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex gap-1 rounded-md border border-border-hairline p-1">
+                    {PERIOD_TYPES.map((p) => (
+                      <button
+                        key={p.value}
+                        onClick={() => setPeriodType(p.value)}
+                        className={clsx(
+                          "rounded px-2.5 py-1 text-xs font-medium transition-colors",
+                          periodType === p.value ? "bg-series-1 text-white" : "text-text-secondary hover:bg-surface-2"
+                        )}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
                   </div>
-                  <AttendanceTrendChart data={trendData} />
-                </div>
-
-                <div className="rounded-lg border border-border-hairline bg-surface-1 p-4">
-                  <div className="mb-3">
-                    <h2 className="text-sm font-medium text-text-primary">Needs attention today</h2>
-                    <p className="text-xs text-text-muted">Scheduled today but not yet clocked in</p>
-                  </div>
-                  <ul className="mt-3 space-y-3">
-                    {notYetClockedIn.map((shift) => {
-                      const person = staffById.get(shift.uid);
-                      if (!person) return null;
-                      return (
-                        <li key={shift.uid} className="flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="truncate text-sm text-text-primary">{person.name}</p>
-                            <p className="truncate text-xs text-text-muted">
-                              Scheduled {formatTimeOfDay(shift.start)} – {formatTimeOfDay(shift.end)}
-                            </p>
-                          </div>
-                          <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-status-warning/15 px-2.5 py-1 text-xs font-medium text-[#8a5a00]">
-                            <Clock className="h-3.5 w-3.5" />
-                            Not clocked in
-                          </span>
-                        </li>
-                      );
-                    })}
-                    {notYetClockedIn.length === 0 && (
-                      <li className="flex items-center gap-2 text-sm text-text-secondary">
-                        <AlertTriangle className="h-4 w-4 text-text-muted" />
-                        {scheduledTodayIds.size === 0 ? "No shifts scheduled for today." : "Everyone scheduled today has clocked in."}
-                      </li>
-                    )}
-                  </ul>
+                  <DateRangePicker start={range.start} end={range.end} onChange={setRange} />
                 </div>
               </div>
 
+              {truncated && (
+                <p className="text-xs text-text-muted">
+                  Showing the most recent {ranges.length} periods — narrow the range or pick a coarser breakdown to see more.
+                </p>
+              )}
+
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
                 <div className="rounded-lg border border-border-hairline bg-surface-1 p-4 lg:col-span-2">
                   <div className="mb-1">
-                    <h2 className="text-sm font-medium text-text-primary">Scheduled labor hours — this week</h2>
-                    <p className="text-xs text-text-muted">Planned hours from the schedule, Monday through Sunday</p>
+                    <h2 className="text-sm font-medium text-text-primary">Scheduled labor hours</h2>
+                    <p className="text-xs text-text-muted">Planned hours from the schedule, per {periodType.replace("ly", "")}</p>
                   </div>
                   <LaborHoursChart data={laborData} />
                 </div>
@@ -184,8 +128,6 @@ export default function OverviewPage() {
                   <StaffByRoleChart data={roleData} />
                 </div>
               </div>
-
-              <AssistantWidget />
             </>
           )}
         </main>

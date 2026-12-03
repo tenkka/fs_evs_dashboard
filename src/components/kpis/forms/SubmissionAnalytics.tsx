@@ -1,12 +1,15 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import clsx from "clsx";
 import { BarChart3, Loader2, TriangleAlert, FileCheck } from "lucide-react";
-import { useSubmissionsForFacility, useKpiForms, type KpiForm, type FormFieldDef, type AnswerValue } from "@/lib/kpiForms";
+import { useSubmissionsForFacility, useKpiForms, type KpiForm, type FormFieldDef, type AnswerValue, type FormSubmission } from "@/lib/kpiForms";
 import { StatTile } from "@/components/ui/StatTile";
 import { FieldTrendChart } from "@/components/charts/FieldTrendChart";
 import { FieldDistributionChart } from "@/components/charts/FieldDistributionChart";
-import { DateRangeSelect, inRange, type DateRange } from "@/components/ui/DateRangeFilter";
+import { PERIOD_TYPES, type PeriodType, periodsInRange, defaultRangeFor, clampToRecentBuckets } from "@/lib/periods";
+import { DateRangePicker } from "@/components/ui/DateRangePicker";
+import { toDateKey } from "@/lib/timeFormat";
 
 const CHOOSABLE_TYPES = new Set<FormFieldDef["type"]>(["boolean", "compliance", "rating", "select"]);
 const INDIVIDUAL_CHART_LIMIT = 8;
@@ -41,32 +44,57 @@ function answerLabel(field: FormFieldDef, value: AnswerValue): string {
   return String(value);
 }
 
+function inPeriod(s: FormSubmission, start: string, end: string): boolean {
+  const key = toDateKey(s.submittedAt);
+  return key >= start && key <= end;
+}
+
 export function SubmissionAnalytics({ facilityScope }: { facilityScope: string }) {
   const { submissions: allSubmissions, error } = useSubmissionsForFacility(facilityScope);
   const { forms } = useKpiForms();
   const [selectedFormId, setSelectedFormId] = useState("");
-  const [range, setRange] = useState<DateRange>("month");
+  const [periodType, setPeriodType] = useState<PeriodType>("monthly");
+  const [range, setRange] = useState(defaultRangeFor("monthly"));
 
-  const submissions = useMemo(
-    () => (allSubmissions ?? []).filter((s) => inRange(s.submittedAt, range)),
-    [allSubmissions, range]
+  const { ranges, truncated } = useMemo(
+    () => clampToRecentBuckets(periodsInRange(periodType, range.start, range.end)),
+    [periodType, range]
+  );
+  const rangeStartKey = toDateKey(range.start);
+  const rangeEndKey = toDateKey(range.end);
+
+  // The form picker's counts, and everything below it, total the whole selected range — the
+  // trend chart is the only thing that breaks it down into buckets.
+  const submissionsInRange = useMemo(
+    () => (allSubmissions ?? []).filter((s) => inPeriod(s, rangeStartKey, rangeEndKey)),
+    [allSubmissions, rangeStartKey, rangeEndKey]
   );
 
   const formsWithCounts = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const sub of submissions) counts.set(sub.formId, (counts.get(sub.formId) ?? 0) + 1);
+    for (const sub of submissionsInRange) counts.set(sub.formId, (counts.get(sub.formId) ?? 0) + 1);
     return (forms ?? [])
       .map((form) => ({ form, count: counts.get(form.id) ?? 0 }))
       .filter((f) => f.count > 0)
       .sort((a, b) => b.count - a.count);
-  }, [forms, submissions]);
+  }, [forms, submissionsInRange]);
 
   const effectiveFormId = selectedFormId || formsWithCounts[0]?.form.id || "";
   const form: KpiForm | undefined = formsWithCounts.find((f) => f.form.id === effectiveFormId)?.form;
 
   const formSubmissions = useMemo(
-    () => submissions.filter((s) => s.formId === effectiveFormId).sort((a, b) => a.submittedAt.getTime() - b.submittedAt.getTime()),
-    [submissions, effectiveFormId]
+    () =>
+      submissionsInRange
+        .filter((s) => s.formId === effectiveFormId)
+        .sort((a, b) => a.submittedAt.getTime() - b.submittedAt.getTime()),
+    [submissionsInRange, effectiveFormId]
+  );
+
+  // Unlike `formSubmissions` (scoped to the selected period), the trend chart needs every
+  // submission for this form across the whole trailing window, to bucket per period.
+  const formSubmissionsAllHistory = useMemo(
+    () => (allSubmissions ?? []).filter((s) => s.formId === effectiveFormId),
+    [allSubmissions, effectiveFormId]
   );
 
   const numberFields = useMemo(() => (form?.fields ?? []).filter((f) => f.type === "number"), [form]);
@@ -78,13 +106,17 @@ export function SubmissionAnalytics({ facilityScope }: { facilityScope: string }
     for (const field of numberFields) {
       byField.set(
         field.id,
-        formSubmissions
-          .filter((s) => typeof s.answers[field.id] === "number")
-          .map((s) => ({ label: formatDate(s.submittedAt), value: s.answers[field.id] as number }))
+        ranges.map((range) => {
+          const values = formSubmissionsAllHistory
+            .filter((s) => inPeriod(s, range.start, range.end) && typeof s.answers[field.id] === "number")
+            .map((s) => s.answers[field.id] as number);
+          const avg = values.length === 0 ? 0 : values.reduce((sum, v) => sum + v, 0) / values.length;
+          return { label: range.axisLabel, value: Math.round(avg * 100) / 100 };
+        })
       );
     }
     return byField;
-  }, [formSubmissions, numberFields]);
+  }, [formSubmissionsAllHistory, numberFields, ranges]);
 
   const distributionData = useMemo(() => {
     const byField = new Map<string, { label: string; count: number; color: string }[]>();
@@ -145,9 +177,28 @@ export function SubmissionAnalytics({ facilityScope }: { facilityScope: string }
               ))}
             </select>
           )}
-          <DateRangeSelect value={range} onChange={setRange} />
+          <div className="flex gap-1 rounded-md border border-border-hairline p-1">
+            {PERIOD_TYPES.map((p) => (
+              <button
+                key={p.value}
+                onClick={() => setPeriodType(p.value)}
+                className={clsx(
+                  "rounded px-2.5 py-1 text-xs font-medium transition-colors",
+                  periodType === p.value ? "bg-series-1 text-white" : "text-text-secondary hover:bg-surface-2"
+                )}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+          <DateRangePicker start={range.start} end={range.end} onChange={setRange} />
         </div>
       </div>
+
+      <p className="mb-3 text-xs text-text-muted">
+        {ranges.length} {PERIOD_TYPES.find((p) => p.value === periodType)!.label.toLowerCase()} period{ranges.length === 1 ? "" : "s"}
+        {truncated ? ` (showing the most recent ${ranges.length} — narrow the range or pick a coarser breakdown to see more)` : ""}
+      </p>
 
       {error ? (
         <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border-hairline px-6 py-10 text-center">

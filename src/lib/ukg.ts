@@ -49,7 +49,7 @@ export async function getUkgAccessToken(config: UkgConfig): Promise<string> {
 
   const tokenBodyText = await tokenRes.text();
   if (!tokenRes.ok) {
-    throw new UkgApiError(`UKG authentication failed (HTTP ${tokenRes.status}): ${tokenBodyText.slice(0, 500)}`);
+    throw new UkgApiError(`UKG authentication failed (HTTP ${tokenRes.status}): ${tokenBodyText.slice(0, 500)}`, tokenRes.status);
   }
 
   let tokenJson: Record<string, unknown>;
@@ -66,8 +66,21 @@ export async function getUkgAccessToken(config: UkgConfig): Promise<string> {
   return token;
 }
 
-/** GETs a UKG Ready REST resource (path relative to /ta/rest/v2) and returns the parsed JSON body. */
-export async function ukgGet(config: UkgConfig, accessToken: string, path: string): Promise<unknown> {
+// Statuses worth a short retry — rate limiting and transient upstream/gateway errors — as
+// opposed to a genuine client error (401/404/...) that a retry can't fix.
+const TRANSIENT_STATUSES = new Set([429, 502, 503, 504]);
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * GETs a UKG Ready REST resource (path relative to /ta/rest/v2) and returns the parsed JSON
+ * body. Aggregating a whole facility's actuals means dozens of these run concurrently
+ * (`mapWithConcurrency`), so an occasional rate-limit or gateway blip from UKG is expected at
+ * that scale — retried with backoff here rather than failing the entire aggregate request.
+ */
+export async function ukgGet(config: UkgConfig, accessToken: string, path: string, attempt = 1): Promise<unknown> {
   const baseUrl = ukgBaseUrl(config.hostname);
   let res: Response;
   try {
@@ -76,18 +89,27 @@ export async function ukgGet(config: UkgConfig, accessToken: string, path: strin
       cache: "no-store",
     });
   } catch (err) {
+    if (attempt < 3) {
+      await sleep(300 * attempt);
+      return ukgGet(config, accessToken, path, attempt + 1);
+    }
     throw new UkgApiError(`Couldn't reach UKG: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  if (!res.ok && TRANSIENT_STATUSES.has(res.status) && attempt < 3) {
+    await sleep(300 * attempt);
+    return ukgGet(config, accessToken, path, attempt + 1);
   }
 
   const bodyText = await res.text();
   if (!res.ok) {
-    throw new UkgApiError(`UKG request to ${path} failed (HTTP ${res.status}): ${bodyText.slice(0, 500)}`);
+    throw new UkgApiError(`UKG request to ${path} failed (HTTP ${res.status}): ${bodyText.slice(0, 500)}`, res.status);
   }
 
   try {
     return JSON.parse(bodyText);
   } catch {
-    throw new UkgApiError(`UKG request to ${path} returned a non-JSON response: ${bodyText.slice(0, 500)}`);
+    throw new UkgApiError(`UKG request to ${path} returned a non-JSON response: ${bodyText.slice(0, 500)}`, res.status);
   }
 }
 
@@ -169,7 +191,12 @@ export async function resolveEmployeeDirectory(
   accessToken: string,
   codes: string[]
 ): Promise<Map<string, EmployeeDirectoryEntry>> {
-  const employeesJson = await ukgGet(config, accessToken, `/companies/${encodeURIComponent(config.companyId)}/employees`);
+  const employeesPath = `/companies/${encodeURIComponent(config.companyId)}/employees`;
+  let employeesJson = cacheGet<unknown>(employeesPath);
+  if (employeesJson === undefined) {
+    employeesJson = await ukgGet(config, accessToken, employeesPath);
+    cacheSet(employeesPath, employeesJson, 60_000);
+  }
   const activeRecords = extractRecords(employeesJson).filter(isActiveEmployee);
 
   const byCode = new Map<string, EmployeeDirectoryEntry>();
@@ -187,6 +214,29 @@ export async function resolveEmployeeDirectory(
     if (entry) result.set(code, entry);
   }
   return result;
+}
+
+// Process-lifetime in-memory cache. Two use cases: (1) short-TTL caching of list responses
+// (employees, payrolls) so a burst of concurrent requests — e.g. a trend chart's trailing
+// series, each hitting this module independently — doesn't re-fetch the same list N times;
+// (2) permanent caching of per-statement gross pay once its payroll is FINALIZED, since that
+// data can never change again. Together these are what make a facility-wide labor-cost trend
+// (hundreds of individual pay-statement-detail calls) viable to re-request without hammering
+// UKG's rate limiter every time a user toggles the period type.
+const cache = new Map<string, { value: unknown; expiresAt: number }>();
+
+export function cacheGet<T>(key: string): T | undefined {
+  const entry = cache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt < Date.now()) {
+    cache.delete(key);
+    return undefined;
+  }
+  return entry.value as T;
+}
+
+export function cacheSet<T>(key: string, value: T, ttlMs: number): void {
+  cache.set(key, { value, expiresAt: Date.now() + ttlMs });
 }
 
 /** Runs async work over items with at most `limit` in flight at once. */

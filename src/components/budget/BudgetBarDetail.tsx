@@ -140,25 +140,25 @@ export function BudgetBarDetail({
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border-hairline text-left text-xs text-text-muted">
-                  <th className="py-2 pr-3 font-medium">Employee</th>
+                  <th className="py-2 pr-3 font-medium">Employee ID</th>
                   <th className="py-2 pr-3 font-medium">Payroll #</th>
-                  <th className="py-2 pr-3 font-medium">Pay Period</th>
+                  <th className="py-2 pr-3 font-medium">Pay Date</th>
+                  <th className="py-2 pr-3 font-medium">Worked Period</th>
                   <th className="py-2 pr-3 font-medium">Gross Pay</th>
-                  <th className="py-2 pr-3 font-medium">Counted</th>
                 </tr>
               </thead>
               <tbody>
                 {laborBreakdown.map((b, i) => (
                   <tr key={`${b.payrollId}-${b.employeeCode}-${i}`} className="border-b border-border-hairline last:border-0">
-                    <td className="py-2 pr-3 text-text-primary">{b.employeeName}</td>
+                    <td className="py-2 pr-3 text-text-primary">{b.employeeCode}</td>
                     <td className="py-2 pr-3 text-text-secondary">
                       #{b.payrollId} — {b.payrollName}
                     </td>
+                    <td className="py-2 pr-3 text-text-secondary">{b.payDate || "—"}</td>
                     <td className="py-2 pr-3 text-text-secondary">
                       {b.periodStart} – {b.periodEnd}
                     </td>
                     <td className="py-2 pr-3 text-text-secondary">{formatMoney(b.grossPay)}</td>
-                    <td className="py-2 pr-3 text-text-secondary">{formatMoney(b.proratedGrossPay)}</td>
                   </tr>
                 ))}
                 {laborBreakdown.length === 0 && (
