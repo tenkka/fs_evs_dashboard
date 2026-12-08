@@ -1,0 +1,1 @@
+[{ "origin": ["http://localhost:3000", "https://<preview-domain>", "https://<production-domain>"], "method": ["GET"], "maxAgeSeconds": 3600 }]

@@ -4,10 +4,10 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Bot } from "lucide-react";
 
-/** Floating launcher for the Dashboard Assistant, shown on every authenticated page except its own. */
+/** Floating launcher for the Dashboard Assistant, shown on every authenticated page except its own (/assistant and every /assistant/<chatId>). */
 export function AssistantFab() {
   const pathname = usePathname();
-  if (pathname === "/assistant") return null;
+  if (pathname.startsWith("/assistant")) return null;
 
   return (
     <Link

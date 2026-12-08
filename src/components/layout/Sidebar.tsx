@@ -16,6 +16,7 @@ import {
   IdCard,
   PiggyBank,
   Bot,
+  FolderOpen,
   PanelLeftClose,
   PanelLeftOpen,
 } from "lucide-react";
@@ -30,6 +31,7 @@ const COLLAPSED_KEY = "fs-evs-sidebar-collapsed";
 
 const navItems: { href: string; label: string; employeeLabel?: string; icon: typeof LayoutDashboard; roles: Role[] }[] = [
   { href: "/", label: "Overview", icon: LayoutDashboard, roles: ["manager", "admin"] },
+  { href: "/file-manager", label: "File Manager", icon: FolderOpen, roles: ["admin"] },
   { href: "/employees", label: "Employees", icon: Users, roles: ["manager", "admin"] },
   { href: "/timesheet", label: "Timesheet", icon: Clock, roles: ["employee", "manager", "admin"] },
   { href: "/scheduling", label: "Scheduling", icon: CalendarRange, roles: ["employee", "manager", "admin"] },
