@@ -1,0 +1,24 @@
+// ── File Manager (added 2026-12-07) — only matches the NEW fileManager/ prefix ──
+// PASTE INSIDE the existing `match /b/{bucket}/o { … }` block, AFTER the last existing rule.
+// Do NOT replace anything. Requires `rules_version = '2';` as the first line of the Storage rules
+// (the client's current rules already have it — do not change the version yourself).
+function fmwIsAdmin() {
+  return request.auth != null
+    && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.get('role', '').lower() == 'admin';
+}
+function fmwIsChatType() {
+  return request.resource.contentType.matches(
+    'application/pdf|text/csv|text/plain|application/vnd\\.openxmlformats-officedocument\\.(wordprocessingml\\.document|spreadsheetml\\.sheet)');
+}
+
+match /fileManager/{folderId}/{fileId}/{fileName} {
+  allow read: if request.auth != null && (fmwIsAdmin() || resource.metadata.ownerUid == request.auth.uid);
+  allow create: if request.auth != null && request.resource.metadata.ownerUid == request.auth.uid && (
+      (fmwIsAdmin() && request.resource.size > 0 && request.resource.size <= 50 * 1024 * 1024)
+      || ((folderId == 'chat-uploads' || folderId == 'ai-generated')
+          && request.resource.size > 0 && request.resource.size <= 20 * 1024 * 1024 && fmwIsChatType()));
+  allow delete: if request.auth != null && (fmwIsAdmin()
+      || (resource.metadata.ownerUid == request.auth.uid && folderId == 'chat-uploads'));
+  allow update: if false;
+}
+// ── end of File Manager snippet ──

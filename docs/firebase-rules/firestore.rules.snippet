@@ -1,0 +1,46 @@
+// ── Assistant chats + File Manager (added 2026-12-07) — only matches NEW collections ──
+// PASTE INSIDE the existing `match /databases/{database}/documents { … }` block, AFTER the last
+// existing rule. Do NOT replace anything. Every line that was there before must still be there.
+function fmwSignedIn() { return request.auth != null; }
+function fmwIsAdmin() {
+  return fmwSignedIn()
+    && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '').lower() == 'admin';
+}
+
+match /assistantChats/{chatId} {
+  allow read, update, delete: if fmwSignedIn() && resource.data.ownerUid == request.auth.uid;
+  allow create: if fmwSignedIn() && request.resource.data.ownerUid == request.auth.uid;
+
+  match /messages/{messageId} {
+    allow read, create, delete: if fmwSignedIn()
+      && get(/databases/$(database)/documents/assistantChats/$(chatId)).data.ownerUid == request.auth.uid;
+    allow update: if false; // append-only
+  }
+}
+
+match /fileManagerFolders/{folderId} {
+  allow read, create, update, delete: if fmwIsAdmin();
+}
+
+match /fileManagerFiles/{fileId} {
+  allow read: if fmwIsAdmin() || (fmwSignedIn() && resource.data.ownerUid == request.auth.uid);
+  // storagePath must point at this file's own object under fileManager/ — a doc can never reference manuals/, photos, etc.
+  // folderId is limited to plain id characters first, so it can't inject regex syntax into the storagePath check.
+  allow create: if fmwSignedIn() && request.resource.data.ownerUid == request.auth.uid
+      && request.resource.data.folderId is string
+      && request.resource.data.folderId.matches('[A-Za-z0-9_-]{1,40}')
+      && request.resource.data.storagePath is string
+      && request.resource.data.storagePath.matches('fileManager/' + request.resource.data.folderId + '/' + fileId + '/[^/]+')
+      && (fmwIsAdmin()
+          || (request.resource.data.folderId == 'chat-uploads' && request.resource.data.source == 'chat_upload')
+          || (request.resource.data.folderId == 'ai-generated' && request.resource.data.source == 'ai_generated'));
+  // Nobody may re-point a file doc or change its owner after creation.
+  allow update: if fmwSignedIn()
+      && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['storagePath', 'ownerUid', 'folderId', 'source'])
+      && (fmwIsAdmin() || (resource.data.ownerUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['anthropicFileId', 'processing', 'processingError', 'chatId'])));
+  allow delete: if fmwIsAdmin() || (fmwSignedIn() && resource.data.ownerUid == request.auth.uid
+      && resource.data.source == 'chat_upload');
+}
+// ── end of Assistant chats + File Manager snippet ──

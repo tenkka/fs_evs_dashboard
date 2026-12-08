@@ -43,3 +43,15 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# local planning notes / AI-agent working docs — never commit
+/documentation.md
+/implementation.md
+/todo.md
+/transcript.md
+/next.md
+/bug.md
+/work-summary.md
+
+# local test screenshots
+rbac_*.png
