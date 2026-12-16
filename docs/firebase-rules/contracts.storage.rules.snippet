@@ -1,0 +1,27 @@
+// ── Contract Management System (added 2026-12) — only matches the NEW contracts/ and contractReports/ prefixes ──
+// Back up the live rules first. MERGE, NEVER REPLACE. Inside `match /b/{bucket}/o { … }`,
+// paste after the closing brace of the Sprint 1 `match /fileManager/{folderId}/{fileId}/{fileName}` block.
+// Requires rules_version = '2' and the existing Storage permission to read Firestore roles.
+function cmwIsAdmin() {
+  return request.auth != null
+    && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.get('role', '').lower() == 'admin';
+}
+
+match /contracts/{contractId}/{fileName} {
+  allow read, delete: if cmwIsAdmin();
+  allow create: if cmwIsAdmin()
+      && request.resource.size > 0 && request.resource.size <= 20 * 1024 * 1024
+      && request.resource.contentType.matches(
+           'application/pdf|application/vnd\\.openxmlformats-officedocument\\.wordprocessingml\\.document');
+  allow update: if false;
+}
+
+match /contractReports/{reportId}/{fileName} {
+  allow read, delete: if cmwIsAdmin();
+  allow create: if cmwIsAdmin()
+      && request.resource.size > 0 && request.resource.size <= 20 * 1024 * 1024
+      && request.resource.contentType.matches(
+           'application/pdf|application/vnd\\.openxmlformats-officedocument\\.spreadsheetml\\.sheet');
+  allow update: if false;
+}
+// ── end of Contract Management System snippet ──
