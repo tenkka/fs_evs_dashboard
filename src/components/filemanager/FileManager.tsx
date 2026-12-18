@@ -18,6 +18,7 @@ import {
   TriangleAlert,
   Upload,
 } from "lucide-react";
+import { useAppDialog } from "@/components/AppDialog";
 import { Header } from "@/components/layout/Header";
 import { useAuthedUser } from "@/lib/UserContext";
 import { kindLabelFor } from "@/lib/assistant/fileTypes";
@@ -76,6 +77,7 @@ const SPINNER = (
 /** Shared, admin-only directory (T3). Rendered inside <RequireRole roles={["admin"]}>. */
 export function FileManager({ folderId }: { folderId: string }) {
   const { persona } = useAuthedUser();
+  const { confirm } = useAppDialog();
   const router = useRouter();
   const { folders, error: foldersError } = useFolders();
   const { files, error: filesError } = useFolderFiles(folderId);
@@ -188,7 +190,12 @@ export function FileManager({ folderId }: { folderId: string }) {
     });
 
   const handleDeleteFile = async (f: ManagedFile) => {
-    if (!confirm(`Delete ${f.name}? This can't be undone.`)) return;
+    if (!await confirm({
+      title: "Delete file",
+      message: `Delete ${f.name}? This can't be undone.`,
+      confirmLabel: "Delete",
+      danger: true,
+    })) return;
     setBusyFileId(f.id);
     setRowError(f.id, null);
     try {

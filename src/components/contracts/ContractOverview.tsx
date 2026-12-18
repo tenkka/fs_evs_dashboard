@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { useAppDialog } from "@/components/AppDialog";
 import { useAuthedUser } from "@/lib/UserContext";
 import { archiveContract, downloadObject, unarchiveContract } from "@/lib/contracts/contracts";
 import { billsHealthcare, healthcareLabel, historyDiff } from "@/lib/contracts/terms";
@@ -24,6 +25,7 @@ type Reason = NonNullable<ContractView["archivedReason"]>;
 
 export function ContractOverview({ contract: c }: { contract: ContractView }) {
   const { persona } = useAuthedUser();
+  const { confirm } = useAppDialog();
   const [tab, setTab] = useState<typeof tabs[number]>("Overview");
   const [editing, setEditing] = useState<"general" | "rate" | "date" | null>(null);
   const [error, setError] = useState(false);
@@ -69,7 +71,13 @@ export function ContractOverview({ contract: c }: { contract: ContractView }) {
             : <select className={button} title={hint} aria-label="Archive reason" value="" disabled={busy || running || c.status === "failed"}
               onChange={(e) => {
                 const reason = e.target.value as Reason;
-                if (reason && window.confirm(`Archive this contract as ${reason}?`)) void perform(() => archiveContract(c, reason, persona));
+                if (!reason) return;
+                void confirm({
+                  title: "Archive contract",
+                  message: `Archive this contract as ${human(reason)}?`,
+                  confirmLabel: "Archive",
+                  danger: true,
+                }).then((ok) => { if (ok) void perform(() => archiveContract(c, reason, persona)); });
               }}>
               <option value="" disabled>Archive</option>
               {["expired", "terminated", "superseded", "other"].map((reason) => <option key={reason} value={reason}>{human(reason)}</option>)}

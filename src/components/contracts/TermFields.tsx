@@ -8,10 +8,10 @@ import { useFacilityDocs } from "@/lib/firestoreFacilities";
 
 type Key = keyof ContractTerms;
 const groups: [string, Key[]][] = [
-  ["Document", ["documentType", "executionStatus"]],
+  ["Document", ["documentType", "executionStatus", "signedDate"]],
   ["Parties", ["clientName", "issiEntityName", "clientState"]],
   ["Category", ["segment", "serviceLines"]],
-  ["Term", ["signedDate", "startDate", "endDate", "initialTermMonths", "renewalType", "renewalTermMonths", "nonRenewalNoticeDays"]],
+  ["Term", ["startDate", "endDate", "initialTermMonths", "renewalType", "renewalTermMonths", "nonRenewalNoticeDays"]],
   ["Termination", ["forCauseAllowed", "forCauseCureDays", "withoutCauseAllowed", "withoutCauseNoticeDays", "terminationSummary"]],
   ["Revenue", ["revenueModel", "managementFeeFlat", "managementFeeFlatPeriod", "managementFeePct", "fringePct", "fringeIncludes",
     ...fringeFields, "wagesPassedThrough", "paymentTermsDays", "revenueSummary"]],
@@ -34,11 +34,17 @@ const choices: Partial<Record<Key, string[]>> = {
   escalationAppliesTo: schema.escalation.shape.appliesTo.shape.value.element.options,
 };
 const names: Partial<Record<Key, string>> = {
-  executionStatus: "Document status", issiEntityName: "ISSI entity", facilityId: "Facility",
+  executionStatus: "Document status", signedDate: "Signed date", issiEntityName: "ISSI entity", facilityId: "Facility",
   managementFeeFlat: "Flat fee ($)", managementFeeFlatPeriod: "Fee period", managementFeePct: "Management fee (%)",
   fringePct: "Combined fringe (%)", fringeWorkersComp: "Workers’ compensation", fringeWageTax: "Wage tax",
-  fringeHealthcare: "Healthcare", escalationCapPct: "Escalation cap (%)", lastHealthcareIncreaseDate: "Last healthcare increase",
+  fringeHealthcare: "Benefits (incl. healthcare)",
+  lastHealthcareIncreaseDate: "Last benefits / healthcare increase",
 };
+function escalationPctLabel(type: ContractTerms["escalationType"]) {
+  if (type === "cpi_with_minimum") return "Minimum %";
+  if (type === "annual_capped") return "Cap %";
+  return "Escalation cap / minimum (%)";
+}
 export const inputClass = "w-full rounded-md border border-border-hairline bg-surface-1 px-2.5 py-2 text-sm text-text-primary focus:border-series-1";
 export const button = "rounded-md border border-border-hairline bg-surface-1 px-3 py-2 text-sm font-medium hover:bg-surface-2 disabled:opacity-50";
 export const primary = "rounded-md bg-series-1 px-4 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50";
@@ -143,7 +149,7 @@ export function TermFields({ terms, extraction, previous, onChange, jump, amendm
           <h3 className="font-semibold">{title}</h3>
           <div className="grid gap-3 sm:grid-cols-2">
             {keys.filter((key) => visible.has(key)).map((key) => {
-              const label = names[key] ?? human(key);
+              const label = key === "escalationCapPct" ? escalationPctLabel(terms.escalationType) : (names[key] ?? human(key));
               const inherited = amendmentFields && !amendmentFields.includes(key) &&
                 !["summary", "documentType", "executionStatus", "lastHealthcareIncreaseDate"].includes(key);
               const source = inherited ? null : sources?.[key as keyof typeof sources];

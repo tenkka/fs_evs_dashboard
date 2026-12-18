@@ -44,18 +44,18 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# local planning notes / AI-agent working docs — never commit
-/contract-management-explained.md
-/documentation.md
-/implementation.md
-/todo.md
-/transcript.md
-/next.md
-/bug.md
-/work-summary.md
+# local planning notes / client docs — never commit
+# Keep README files; ignore every other markdown note.
+*.md
+!README.md
+!**/README.md
 
-# local client documents (not the contract management source code)
+# local client documents and templates (not contract-management source)
 /contracts/
+/contract_template/
+
+# local request notes
+/*.txt
 
 # local test screenshots
 rbac_*.png

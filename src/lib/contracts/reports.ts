@@ -54,7 +54,7 @@ function segmentSummary(rows: Row[], today: string) {
     const counts = new Map<string, number>();
     for (const row of group) counts.set(row.model, (counts.get(row.model) ?? 0) + 1);
     return [
-      name, group.length, group.filter(({ c }) => c.alertState && needsAction(c.alertState)).length,
+      name, group.length, group.filter(({ c }) => c.alertState && needsAction(c.alertState, c.urgency)).length,
       // Count actual renewals only, not later renewals with an early notice deadline.
       group.filter(({ c: { keyDates } }) => keyDates?.kind === "renewal" && keyDates.date &&
         keyDates.date >= today && today >= reviewWindowStart(keyDates.date)).length,

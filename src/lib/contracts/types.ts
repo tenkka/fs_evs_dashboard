@@ -21,6 +21,8 @@ export type HealthcareHistory = {
   source: "manual" | "comparison" | "baseline" | "incomplete";
 };
 export type AlertState = "unknown" | "expired" | "overdue" | "due" | "rolling" | "upcoming";
+/** Display / badge urgency on top of alertState (Steve 6 / 3 / ~35-day / ≤30-day critical). */
+export type UrgencyLevel = "none" | "six_month" | "three_month" | "one_month" | "critical";
 export type KeyDates = {
   date: string | null;
   kind: "unknown" | "expiration" | "renewal" | "anniversary" | "expired";
@@ -28,6 +30,8 @@ export type KeyDates = {
   alertDate: string | null;
   noticeDeadline: string | null;
   timeLeft: string | null;
+  /** Whole days from today to date when a future (or today) event exists; null if unknown/expired. */
+  daysLeft: number | null;
 };
 
 export type RevenueEstimate = {

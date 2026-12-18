@@ -54,9 +54,12 @@ export function RevenueTab({ contract: c }: { contract: ContractView }) {
 
   return (
     <section className="max-w-3xl space-y-4">
-      <h2 className="font-semibold">Annual management fee</h2>
+      <h2 className="font-semibold">{terms.revenueModel === "fixed_price" ? "Annual contract price" : "Annual management fee"}</h2>
       {live.flatAnnual != null && <p>{money(live.flatAnnual)} · {money(terms.managementFeeFlat!)}
         {terms.managementFeeFlatPeriod === "monthly" ? " per month × 12" : " per year"}</p>}
+      {live.flatAnnual == null && terms.revenueModel === "fixed_price" && terms.managementFeeFlat != null && (
+        <p>{money(terms.managementFeeFlat)} · period not monthly/annual (not annualized)</p>
+      )}
       {live.wagePct != null && <p>{live.wagePct}% of annualized gross wages</p>}
       {!!live.missing.length && <p className="text-status-critical">{live.missing.join(" · ")}</p>}
       <h2 className="font-semibold">{FRINGE_LABEL}</h2>

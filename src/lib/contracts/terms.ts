@@ -106,7 +106,7 @@ export function extractedDraft(current: ContractDoc, extraction: ContractExtract
 }
 
 export function fringeApplies(t: ContractTerms): boolean {
-  return t.revenueModel !== "profit_and_loss" && t.revenueModel !== "other";
+  return t.revenueModel !== "profit_and_loss" && t.revenueModel !== "other" && t.revenueModel !== "fixed_price";
 }
 
 export function billsHealthcare(t: ContractTerms): boolean {
@@ -167,11 +167,11 @@ export function relevantFields(t: ContractTerms): Set<Field> {
   const visible = new Set<Field>(termsDraftZod.keyof().options);
   const hide = (...keys: Field[]) => keys.forEach((key) => visible.delete(key));
   if (t.renewalType === "none") hide("renewalTermMonths", "nonRenewalNoticeDays");
-  if (t.escalationType !== "annual_capped") hide("escalationCapPct");
+  if (t.escalationType !== "annual_capped" && t.escalationType !== "cpi_with_minimum") hide("escalationCapPct");
   if (t.forCauseAllowed === false) hide("forCauseCureDays");
   if (t.withoutCauseAllowed === false) hide("withoutCauseNoticeDays");
   const model = t.revenueModel;
-  if (model !== "flat_management_fee" && model !== "pass_through_with_fee") {
+  if (model !== "flat_management_fee" && model !== "pass_through_with_fee" && model !== "fixed_price") {
     hide("managementFeeFlat", "managementFeeFlatPeriod");
   }
   if (model !== "pct_gross_wages" && model !== "pass_through_with_fee") hide("managementFeePct");
@@ -189,6 +189,33 @@ export function attentionFields(t: ContractTerms, extraction: ContractExtraction
   });
 }
 
+/** One-line Overview headline for Steve: term length, renewal, status, signed date. */
+export function termHeadline(t: ContractTerms): string {
+  const parts: string[] = [];
+  if (t.initialTermMonths && t.initialTermMonths > 0) {
+    parts.push(`${t.initialTermMonths}-month term`);
+  } else if (t.startDate && t.endDate) {
+    parts.push(`${t.startDate} → ${t.endDate}`);
+  } else if (t.endDate) {
+    parts.push(`Ends ${t.endDate}`);
+  }
+  if (t.renewalType) {
+    parts.push(t.renewalType === "none" ? "No automatic renewal"
+      : t.renewalTermMonths ? `${humanRenewal(t.renewalType)} · ${t.renewalTermMonths} mo`
+        : humanRenewal(t.renewalType));
+  }
+  if (t.executionStatus === "signed" && t.signedDate) parts.push(`Signed ${t.signedDate}`);
+  else {
+    if (t.executionStatus) parts.push(humanRenewal(t.executionStatus));
+    if (t.signedDate) parts.push(`Signed ${t.signedDate}`);
+  }
+  return parts.join(" · ");
+}
+
+function humanRenewal(value: string) {
+  return value.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
+}
+
 export function confirmIssues(t: ContractTerms) {
   const blocking: string[] = [];
   const warnings: string[] = [];
@@ -198,14 +225,34 @@ export function confirmIssues(t: ContractTerms) {
   if (!t.revenueModel) blocking.push("Select a revenue model.");
   if (!t.startDate && !t.endDate) blocking.push("Enter a start or end date.");
   if (!t.endDate) warnings.push("End date missing.");
-  if (t.executionStatus !== "signed") warnings.push("The document is not confirmed as signed.");
+  if (t.executionStatus === "draft") {
+    warnings.push("This document is marked as a draft / not executed. Confirm only if you intend to track it.");
+  } else if (t.executionStatus === "partly_signed") {
+    warnings.push("This document is only partly signed (not fully countersigned). Confirm only if you intend to track it.");
+  } else if (t.executionStatus !== "signed") {
+    warnings.push("The document is not confirmed as signed.");
+  }
+  if (
+    visible.has("nonRenewalNoticeDays") &&
+    (t.renewalType === "automatic" || t.renewalType === "evergreen" || t.renewalType === "option_to_renew") &&
+    t.nonRenewalNoticeDays == null
+  ) {
+    warnings.push("Non-renewal notice days are missing — renewal alerts will not use a notice deadline.");
+  }
 
   const flat = visible.has("managementFeeFlat") ? t.managementFeeFlat : null;
   const pct = visible.has("managementFeePct") ? t.managementFeePct : null;
   if (flat != null && t.managementFeeFlatPeriod !== "monthly" && t.managementFeeFlatPeriod !== "annual") {
-    blocking.push("Choose a monthly or annual fee period.");
+    if (t.revenueModel === "fixed_price") {
+      warnings.push("Fee period is not monthly or annual — annual contract price cannot be calculated (e.g. per-visit rates).");
+    } else {
+      blocking.push("Choose a monthly or annual fee period.");
+    }
   }
   if (t.revenueModel === "flat_management_fee" && flat == null) blocking.push("Enter the flat fee.");
+  if (t.revenueModel === "fixed_price" && flat == null) {
+    warnings.push("No fixed price amount recorded — confirm if rates are per visit / unit only.");
+  }
   if (t.revenueModel === "pct_gross_wages" && pct == null) blocking.push("Enter the management fee percentage.");
   if (t.revenueModel === "pass_through_with_fee") {
     if (!hasPassThroughBilling(t)) blocking.push("Enter a management fee, combined fringe % or itemized fringe charge with a known basis.");

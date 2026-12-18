@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
+import { AppDialogProvider } from "@/components/AppDialog";
 import { AppShell } from "@/components/layout/AppShell";
 import { UserProvider } from "@/lib/UserContext";
 
@@ -27,7 +28,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     >
       <body className="min-h-full h-full flex bg-page-plane">
         <UserProvider>
-          <AppShell>{children}</AppShell>
+          <AppDialogProvider>
+            <AppShell>{children}</AppShell>
+          </AppDialogProvider>
         </UserProvider>
       </body>
     </html>

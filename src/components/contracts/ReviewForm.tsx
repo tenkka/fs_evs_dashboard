@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useAppDialog } from "@/components/AppDialog";
 import { useAuthedUser } from "@/lib/UserContext";
 import { deleteContract, saveDraft, syncTitle } from "@/lib/contracts/contracts";
 import { confirmVersion } from "@/lib/contracts/versionWrites";
@@ -24,6 +25,7 @@ export function ReviewForm({ contract: c, initial, reviews = [], onClose, focusF
   const editing = !!onClose;
   const router = useRouter();
   const { persona } = useAuthedUser();
+  const { confirm } = useAppDialog();
   const viewer = useViewer(c);
   const today = useToday();
   const { contracts } = useContracts();
@@ -62,7 +64,12 @@ export function ReviewForm({ contract: c, initial, reviews = [], onClose, focusF
     if (confirming && duplicate) {
       const original = context.target;
       if (!original || baseline.confirmedTerms) { setMessage("Select the original document first."); return; }
-      if (!window.confirm(`Discard only this unconfirmed upload and open ${original.title}?`)) return;
+      if (!await confirm({
+        title: "Discard upload",
+        message: `Discard only this unconfirmed upload and open ${original.title}?`,
+        confirmLabel: "Discard",
+        danger: true,
+      })) return;
       setBusy(true);
       try {
         await deleteContract(baseline, original);
@@ -86,7 +93,11 @@ export function ReviewForm({ contract: c, initial, reviews = [], onClose, focusF
         }
         if (context.next && !linked(baseline)) prompts.push(`Insert before ${context.next.title} and recalculate the later versions?`);
         if (context.others.length) prompts.push("Confirm that you checked the source terms, missing fields and rate basis.");
-        if (prompts.length && !window.confirm(prompts.join("\n"))) return;
+        if (prompts.length && !await confirm({
+          title: "Confirm contract",
+          message: prompts.join("\n\n"),
+          confirmLabel: "Confirm",
+        })) return;
         const target = next?.id ?? previous?.id;
         await confirmVersion(baseline, parsed.data, syncTitle(baseline, consolidated, title), persona, choice, records);
         if (onClose) onClose();

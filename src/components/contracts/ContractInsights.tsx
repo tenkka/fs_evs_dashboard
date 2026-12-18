@@ -4,8 +4,8 @@ import { useState } from "react";
 import { CalendarClock, FileText, Flag } from "lucide-react";
 import { clausePages } from "@/lib/contracts/clauseEvidence";
 import { historyLabel, initialHistory } from "@/lib/contracts/healthcare";
-import { alerts, type ContractView } from "@/lib/contracts/list";
-import { billsHealthcare, healthcareLabel, relevantFields } from "@/lib/contracts/terms";
+import { alertLabel, type ContractView } from "@/lib/contracts/list";
+import { billsHealthcare, healthcareLabel, relevantFields, termHeadline } from "@/lib/contracts/terms";
 import { effective } from "@/lib/contracts/versions";
 import type { Insight } from "@/lib/contracts/insights";
 import { ContractViewer, useViewer } from "./ContractViewer";
@@ -33,12 +33,16 @@ export function ContractInsights({ contract: c, versions, jump, edit, disabled }
   edit: (field: "rate" | "date") => void; disabled: boolean;
 }) {
   const [inherited, setInherited] = useState<Page | null>(null);
-  const { confirmedTerms: t, keyDates: dates, alertInsight, alertState: state, legacyInsights: flags } = c;
+  const { confirmedTerms: t, keyDates: dates, alertInsight, alertState: state,
+    legacyInsights: allFlags, dataInsights } = c;
+  const legacyFlags = allFlags.filter((flag) => flag.kind === "legacy");
+  const dataFlags = dataInsights.length ? dataInsights : allFlags.filter((flag) => flag.kind === "data");
   if (!t || !dates || !alertInsight || !state) return null;
   const records = new Map(versions.map((v) => [v.id, v]));
   const previous = c.previousVersionId ? records.get(c.previousVersionId) : null;
   const history = c.healthcareHistory ?? initialHistory(t);
-  const critical = state === "expired" || state === "overdue";
+  const critical = c.urgency === "critical" || state === "expired" || state === "overdue";
+  const headline = termHeadline(t);
   function explain(insight: Insight) {
     const pages = clausePages(c, records, insight.fields);
     return <>
@@ -59,18 +63,26 @@ export function ContractInsights({ contract: c, versions, jump, edit, disabled }
   return (
     <section aria-label="Alerts & Insights" className="mb-5 space-y-4">
       <h2 className="text-base font-semibold">Alerts &amp; Insights</h2>
-      <div className="rounded-md border border-border-hairline p-4">
-        <h3 className={`mb-2 flex items-center gap-2 font-semibold ${critical ? "text-status-critical" : state === "due" ? "text-amber-800" : ""}`}>
+      {headline && <p className="rounded-md border border-amber-300 bg-amber-100 px-3 py-2 text-sm font-semibold text-amber-950">
+        {headline}
+      </p>}
+      <div className={`rounded-md border p-4 ${critical
+        ? "contract-alert-critical border-status-critical/50 bg-status-critical/5"
+        : c.urgency === "one_month" ? "border-orange-300 bg-orange-50/60"
+          : "border-border-hairline"}`}>
+        <h3 className={`mb-2 flex items-center gap-2 font-semibold ${critical ? "text-status-critical" : state === "due" || c.urgency === "three_month" || c.urgency === "one_month" ? "text-amber-900" : ""}`}>
           <CalendarClock aria-hidden size={17} />
-          {state === "overdue" ? "Notice deadline passed" : alerts[state]}
-          {dates.timeLeft && ` · ${dates.timeLeft === "0 days" ? "Today" : `${dates.timeLeft} left`}`}
+          {alertLabel(c)}
+          {dates.timeLeft && c.urgency !== "critical" && ` · ${dates.timeLeft === "0 days" ? "Today" : `${dates.timeLeft} left`}`}
         </h3>
         {explain(alertInsight)}
-        <dl className="mt-3 grid gap-3 border-t border-border-hairline pt-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+        <dl className="mt-3 grid gap-3 border-t border-border-hairline pt-3 text-xs sm:grid-cols-2 lg:grid-cols-3">
           {[
             [dates.kind === "expired" || dates.kind === "unknown" ? "End date" : human(dates.kind), dates.date ?? "Not recorded"],
             ["Renewal terms", `${human(t.renewalType ?? "unknown")}${t.renewalType !== "none" && t.renewalTermMonths
               ? ` · ${t.renewalTermMonths} mo` : ""}`],
+            ["Signed", t.signedDate ? `${t.signedDate}${t.executionStatus ? ` · ${human(t.executionStatus)}` : ""}`
+              : (t.executionStatus ? human(t.executionStatus) : "Not recorded")],
             ["Alert from", dates.alertDate ?? (dates.rolling ? "Rolling term" : "Not calculated")],
             ["Notice deadline", dates.noticeDeadline ? `${dates.noticeDeadline} · ${t.nonRenewalNoticeDays} days` : "Not calculated"],
           ].map(([key, value]) => <div key={key}>
@@ -79,12 +91,20 @@ export function ContractInsights({ contract: c, versions, jump, edit, disabled }
           </div>)}
         </dl>
       </div>
-      {flags.length > 0 && <div className="rounded-md border border-amber-200 bg-amber-50/50 px-4">
+      {legacyFlags.length > 0 && <div className="rounded-md border border-amber-200 bg-amber-50/50 px-4">
         <h3 className="flex items-center gap-2 pt-3 font-semibold text-amber-900">
-          <Flag aria-hidden size={16} />Why this contract is flagged as legacy ({flags.length})
+          <Flag aria-hidden size={16} />Legacy — rates or escalation may need negotiation ({legacyFlags.length})
         </h3>
         <ol className="list-decimal divide-y divide-amber-200 pl-5 marker:font-medium marker:text-amber-900">
-          {flags.map((flag) => <li className="py-3" key={flag.reason}>{explain(flag)}</li>)}
+          {legacyFlags.map((flag) => <li className="py-3" key={flag.reason}>{explain(flag)}</li>)}
+        </ol>
+      </div>}
+      {dataFlags.length > 0 && <div className="rounded-md border border-sky-200 bg-sky-50/50 px-4">
+        <h3 className="flex items-center gap-2 pt-3 font-semibold text-sky-950">
+          <Flag aria-hidden size={16} />Check data — confirm missing or unclear terms ({dataFlags.length})
+        </h3>
+        <ol className="list-decimal divide-y divide-sky-200 pl-5 marker:font-medium marker:text-sky-950">
+          {dataFlags.map((flag) => <li className="py-3" key={flag.reason}>{explain(flag)}</li>)}
         </ol>
       </div>}
       {billsHealthcare(t) && <div className="space-y-2 rounded-md bg-surface-2 p-4">

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { useAppDialog } from "@/components/AppDialog";
 import { useAuthedUser } from "@/lib/UserContext";
 import { downloadObject } from "@/lib/contracts/contracts";
 import { deleteReport, subscribeReports, type SavedReport } from "@/lib/contracts/reportStore";
@@ -13,6 +14,7 @@ export default function ReportsPage() {
 }
 
 function SavedReports({ uid }: { uid: string }) {
+  const { confirm } = useAppDialog();
   const [reports, setReports] = useState<SavedReport[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -21,7 +23,12 @@ function SavedReports({ uid }: { uid: string }) {
     setError("Unable to load saved reports.");
   }), [uid]);
   async function action(report: SavedReport, remove = false) {
-    if (remove && !window.confirm(`Delete ${report.name}?`)) return;
+    if (remove && !await confirm({
+      title: "Delete report",
+      message: `Delete ${report.name}?`,
+      confirmLabel: "Delete",
+      danger: true,
+    })) return;
     setBusy(true);
     setError("");
     try {

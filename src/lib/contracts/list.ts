@@ -1,33 +1,55 @@
-import { alertState, computeKeyDates, needsAction } from "./compute";
-import { explainAlert, legacyInsights } from "./insights";
+import { alertState, computeKeyDates, needsAction, urgencyLevel } from "./compute";
+import { dataQualityOnly, explainAlert, legacyInsights, legacyOnly } from "./insights";
 import { isTracked, statusLabel } from "./status";
-import type { AlertState, ContractDoc, ContractStatus } from "./types";
+import type { AlertState, ContractDoc, ContractStatus, UrgencyLevel } from "./types";
 
 export function contractView(doc: ContractDoc & { id: string }, today: string) {
   const terms = isTracked(doc) ? doc.confirmedTerms : null;
   const keyDates = terms ? computeKeyDates(terms, today) : null;
   const state = keyDates ? alertState(keyDates, today) : null;
+  const urgency = state && keyDates ? urgencyLevel(state, keyDates, today) : "none" as UrgencyLevel;
   const flags = terms ? legacyInsights(terms, today, doc.healthcareHistory) : [];
+  const legacy = legacyOnly(flags);
+  const data = dataQualityOnly(flags);
   return {
-    ...doc, keyDates, alertState: state,
-    alertInsight: terms && keyDates && state ? explainAlert(terms, keyDates, state) : null,
-    legacyInsights: flags, legacyReasons: flags.map((flag) => flag.reason),
+    ...doc, keyDates, alertState: state, urgency,
+    alertInsight: terms && keyDates && state ? explainAlert(terms, keyDates, state, urgency) : null,
+    legacyInsights: flags,
+    legacyReasons: legacy.map((flag) => flag.reason),
+    dataInsights: data,
+    dataReasons: data.map((flag) => flag.reason),
   };
 }
 export type ContractView = ReturnType<typeof contractView>;
 
 export function needsAttention(c: ContractView) {
-  return c.status === "needs_review" || c.status === "failed" || !!(c.alertState && needsAction(c.alertState));
+  return c.status === "needs_review" || c.status === "failed"
+    || !!(c.alertState && needsAction(c.alertState, c.urgency));
 }
 
 export const segments = { healthcare: "Healthcare", education: "Education", government: "Government", other: "Other" };
 export const models = {
   flat_management_fee: "Flat fee", pct_gross_wages: "% of wages", pass_through_with_fee: "Pass-through",
-  profit_and_loss: "P&L", other: "Other",
+  profit_and_loss: "P&L", fixed_price: "Fixed price", other: "Other",
 };
 export const alerts = {
   expired: "Expired", overdue: "Overdue", due: "Due", upcoming: "Upcoming", rolling: "Rolling", unknown: "No end date",
 };
+
+export function alertLabel(c: ContractView): string {
+  const state = c.alertState;
+  if (!state) return "—";
+  if (state === "overdue") return "Notice deadline passed";
+  const base = alerts[state];
+  const days = c.keyDates?.daysLeft;
+  if (c.urgency === "critical" && state !== "expired") {
+    return days != null ? `Critical · ${days} day${days === 1 ? "" : "s"}` : "Critical";
+  }
+  if (c.urgency === "one_month") return days != null ? `1 mo · ${days} days` : "1 month";
+  if (c.urgency === "three_month") return c.keyDates?.timeLeft ? `Due · ${c.keyDates.timeLeft}` : "Due · 3 mo";
+  if (state === "due" && c.keyDates?.timeLeft) return `Due · ${c.keyDates.timeLeft}`;
+  return base;
+}
 export const emptyFilters = { status: "", alert: "", legacy: "", segment: "", model: "", facility: "", search: "" };
 export type ContractFilters = typeof emptyFilters;
 export const summaryCards: { label: string; filter: Partial<ContractFilters> }[] = [
@@ -48,7 +70,7 @@ export function matches(c: ContractView, f: Partial<ContractFilters>) {
   } else if (f.status && f.status !== "all") {
     if (c.status !== f.status) return false;
   } else if (!f.status && c.status === "archived") return false;
-  if (f.alert === "action" ? !c.alertState || !needsAction(c.alertState) : f.alert && c.alertState !== f.alert) return false;
+  if (f.alert === "action" ? !c.alertState || !needsAction(c.alertState, c.urgency) : f.alert && c.alertState !== f.alert) return false;
   if (f.legacy && (!isTracked(c) || (c.legacyReasons.length > 0) !== (f.legacy === "yes"))) return false;
   if (f.segment && t?.segment !== f.segment) return false;
   if (f.model && t?.revenueModel !== f.model) return false;

@@ -127,3 +127,19 @@ body {
 * {
   border-color: var(--border-hairline);
 }
+
+/* Contract alerts — Steve critical window (≤30 days). Honor reduced motion. */
+@keyframes contract-alert-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+.contract-alert-critical {
+  animation: contract-alert-blink 1.1s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .contract-alert-critical {
+    animation: none;
+  }
+}

@@ -1,8 +1,8 @@
-import { ALERT_MONTHS } from "./constants";
+import { ALERT_CRITICAL_DAYS, ALERT_MONTHS, ALERT_ONE_MONTH_DAYS, ALERT_SOON_MONTHS } from "./constants";
 import { addDays, addMonths, diffDays, isValidISODate, monthsBetween } from "./dates";
 import { fringeApplies, fringeFields, hasPassThroughBilling, relevantFields } from "./terms";
 import { legacyInsights } from "./insights";
-import type { AlertState, ContractTerms, HealthcareHistory, KeyDates, RevenueEstimate } from "./types";
+import type { AlertState, ContractTerms, HealthcareHistory, KeyDates, RevenueEstimate, UrgencyLevel } from "./types";
 
 function nextOccurrence(anchor: string, step: number, today: string): string | null {
   // Completed months give the last possible occurrence. At most one more
@@ -46,17 +46,21 @@ export function computeKeyDates(t: ContractTerms, today: string): KeyDates {
     kind = "expired";
   }
   if (!date) {
-    return { kind: "unknown", date: null, rolling: false, alertDate: null, noticeDeadline: null, timeLeft: null };
+    return {
+      kind: "unknown", date: null, rolling: false, alertDate: null, noticeDeadline: null, timeLeft: null, daysLeft: null,
+    };
   }
   const rolling = renews && step < ALERT_MONTHS && !inInitialFixedTerm(t, today);
   const months = monthsBetween(today, date);
   const days = diffDays(today, date);
   const notice = relevantFields(t).has("nonRenewalNoticeDays") ? t.nonRenewalNoticeDays : null;
+  const daysLeft = kind === "expired" || days < 0 ? null : days;
   return {
     date, kind, rolling,
     alertDate: rolling ? null : reviewWindowStart(date),
     noticeDeadline: notice && notice > 0 ? addDays(date, -notice) : null,
-    timeLeft: days < 0 ? null : months >= 1 ? `${months} mo` : `${days} day${days === 1 ? "" : "s"}`,
+    timeLeft: daysLeft == null ? null : months >= 1 ? `${months} mo` : `${daysLeft} day${daysLeft === 1 ? "" : "s"}`,
+    daysLeft,
   };
 }
 
@@ -68,8 +72,21 @@ export function alertState(dates: KeyDates, today: string): AlertState {
   return dates.rolling ? "rolling" : "upcoming";
 }
 
-export function needsAction(state: AlertState): boolean {
-  return state === "expired" || state === "overdue" || state === "due";
+/** Milestone urgency on top of alertState — does not change the six-month due calendar. */
+export function urgencyLevel(state: AlertState, dates: KeyDates, today: string): UrgencyLevel {
+  if (state === "expired" || state === "overdue") return "critical";
+  // Short rolling renewals are always near the next date — do not hold Critical forever (§29).
+  if (dates.rolling || state === "rolling") return "none";
+  if (state === "unknown" || !dates.date || dates.daysLeft == null) return "none";
+  if (dates.daysLeft <= ALERT_CRITICAL_DAYS) return "critical";
+  if (dates.daysLeft <= ALERT_ONE_MONTH_DAYS) return "one_month";
+  if (dates.date >= today && monthsBetween(today, dates.date) <= ALERT_SOON_MONTHS) return "three_month";
+  if (state === "due") return "six_month";
+  return "none";
+}
+
+export function needsAction(state: AlertState, urgency: UrgencyLevel = "none"): boolean {
+  return state === "expired" || state === "overdue" || state === "due" || urgency === "critical";
 }
 
 export function inRenewalWindow(dates: KeyDates, today: string, months: 6 | 12): boolean {
@@ -79,13 +96,13 @@ export function inRenewalWindow(dates: KeyDates, today: string, months: 6 | 12):
 }
 
 export function legacyReasons(t: ContractTerms, today: string, history?: HealthcareHistory): string[] {
-  return legacyInsights(t, today, history).map((flag) => flag.reason);
+  return legacyInsights(t, today, history).filter((flag) => flag.kind === "legacy").map((flag) => flag.reason);
 }
 
 export const FRINGE_LABEL = "Fringe billed (includes an ISSI margin the contract doesn't state)";
 
 export function revenueFromTerms(t: ContractTerms) {
-  if (!t.revenueModel || !fringeApplies(t)) {
+  if (!t.revenueModel || t.revenueModel === "profit_and_loss" || t.revenueModel === "other") {
     return { applicable: false as const, note: "Revenue depends on operations, not on a fixed fee." };
   }
   const visible = relevantFields(t);
@@ -100,14 +117,15 @@ export function revenueFromTerms(t: ContractTerms) {
     else missing.push("Check fee period");
   }
   if ((t.revenueModel === "flat_management_fee" && flat == null) ||
+      (t.revenueModel === "fixed_price" && flat == null) ||
       (t.revenueModel === "pct_gross_wages" && pct == null) ||
       (t.revenueModel === "pass_through_with_fee" && !hasPassThroughBilling(t))) missing.push("Missing fee amount");
 
   // A combined rate replaces, rather than supplements, the itemized amounts.
-  let fringeRate = t.fringePct ?? 0;
+  let fringeRate = fringeApplies(t) ? (t.fringePct ?? 0) : 0;
   let flatFringeAnnual: number | null = null;
   let employeeRate = 0;
-  if (!fringeRate) {
+  if (fringeApplies(t) && !fringeRate) {
     for (const key of fringeFields) {
       const item = t[key];
       if (!item || !visible.has(key)) continue;

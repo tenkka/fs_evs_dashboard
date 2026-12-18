@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Timestamp } from "firebase/firestore";
-import { alertState, computeKeyDates, estimateRevenue, inRenewalWindow, legacyReasons, revenueFromTerms } from "./compute";
+import { alertState, computeKeyDates, estimateRevenue, inRenewalWindow, legacyReasons, needsAction, revenueFromTerms, urgencyLevel } from "./compute";
+import { legacyInsights as allLegacyInsights } from "./insights";
 import { contractHash, findDuplicates, syncTitle, validateContractFile } from "./contracts";
 import { addMonths, diffDays, isValidISODate, monthsBetween } from "./dates";
 import { contractDocument, versionDraftSchema } from "./documents";
@@ -12,7 +13,7 @@ import { buildContractReport, reportNames } from "./reports";
 import type { ContractReportDoc } from "./types";
 import { compareContracts, contractView, matches, needsAttention, summaryCards } from "./list";
 import { canTransition, isTracked, ownsLease, runnable } from "./status";
-import { billsHealthcare, confirmIssues, extractedDraft, healthcareLabel, relevantFields, termsDraftZod, toTerms, type ContractTerms } from "./terms";
+import { billsHealthcare, confirmIssues, extractedDraft, healthcareLabel, relevantFields, termHeadline, termsDraftZod, toTerms, type ContractTerms } from "./terms";
 import { initialVersion, matchClients, planVersions, resolveVersions, VersionError } from "./versions";
 import type { ContractRecord } from "./transactions";
 import { rateHistory } from "./healthcare";
@@ -39,6 +40,7 @@ test("calendar validation, month end and short cross-year gaps", () => {
 test("six-month window, expiration and notice priority", () => {
   const dates = computeKeyDates(terms(), "2026-12-30");
   assert.equal(dates.kind, "expiration");
+  assert.equal(dates.daysLeft != null, true);
   assert.equal(alertState(dates, "2026-12-29"), "upcoming");
   assert.equal(alertState(dates, "2026-12-30"), "due");
   const notice = computeKeyDates(terms({ nonRenewalNoticeDays: 90 }), "2027-04-02");
@@ -46,7 +48,40 @@ test("six-month window, expiration and notice priority", () => {
   assert.equal(alertState(notice, "2027-04-02"), "overdue");
   const expired = computeKeyDates(terms(), "2027-07-01");
   assert.equal(alertState(expired, "2027-07-01"), "expired");
+  assert.equal(expired.daysLeft, null);
   assert.equal(inRenewalWindow(expired, "2027-07-01", 6), true);
+});
+
+test("urgency ladder: 6 mo → 3 mo → 35-day → 30-day critical; rolling critical needs action", () => {
+  const end = "2027-06-30";
+  const t = terms({ endDate: end, renewalType: "none" });
+  const at = (day: string) => {
+    const dates = computeKeyDates(t, day);
+    const state = alertState(dates, day);
+    return { dates, state, urgency: urgencyLevel(state, dates, day) };
+  };
+  assert.equal(at("2026-12-30").urgency, "six_month"); // opens 6-month due window
+  assert.equal(at("2027-03-31").urgency, "three_month"); // within 3 months
+  assert.equal(at("2027-05-28").urgency, "one_month"); // ≤35 days (33 days)
+  assert.equal(at("2027-05-31").urgency, "critical"); // ≤30 days
+  assert.equal(needsAction("due", "six_month"), true);
+  assert.equal(needsAction("rolling", "none"), false);
+  const rolling = terms({ endDate: "2026-12-01", renewalType: "automatic", renewalTermMonths: 3 });
+  const soonDay = "2027-02-15";
+  const soonDates = computeKeyDates(rolling, soonDay);
+  const soonState = alertState(soonDates, soonDay);
+  assert.equal(soonState, "rolling");
+  assert.equal(urgencyLevel(soonState, soonDates, soonDay), "none");
+  assert.ok(soonDates.daysLeft != null && soonDates.daysLeft <= 30);
+  assert.ok(termHeadline(terms({
+    initialTermMonths: 36, renewalType: "automatic", renewalTermMonths: 12,
+    executionStatus: "signed", signedDate: "2024-01-25",
+  })).includes("Signed 2024-01-25"));
+  const fixed = revenueFromTerms(terms({
+    revenueModel: "fixed_price", managementFeeFlat: 892.85, managementFeeFlatPeriod: "monthly",
+  }));
+  assert.equal(fixed.applicable, true);
+  assert.equal(fixed.flatAnnual, 892.85 * 12);
 });
 
 test("August 31 annual renewal enters dashboard, renewal exports and segment totals on February 28", () => {
@@ -209,9 +244,112 @@ test("invalid sources become missing without mutating input", () => {
   assert.deepEqual(t.serviceLines, []);
 });
 
+test("sanitize maps CPI floor to cpi_with_minimum and does not copy termination into non-renewal notice", () => {
+  const x = ContractExtractionSchema.parse(example(CONTRACT_OUTPUT_FORMAT.schema));
+  x.document.pageCount = 5;
+  Object.assign(x.escalation.type, { found: true, value: "cpi_indexed", page: 2, confidence: "high", quote: "greater of 3% or CPI" });
+  Object.assign(x.escalation.capPct, { found: true, value: 3, page: 2, confidence: "high", quote: "3%" });
+  Object.assign(x.escalation.present, { found: true, value: true, page: 2 });
+  Object.assign(x.renewal.type, { found: true, value: "automatic", page: 1, confidence: "high" });
+  Object.assign(x.renewal.nonRenewalNoticeDays, { found: false, value: 0, page: 0 });
+  Object.assign(x.termination.withoutCauseNoticeDays, {
+    found: true, value: 90, page: 3, quote: "90 days written notice", confidence: "high",
+  });
+  const clean = sanitizeExtraction(x);
+  assert.equal(clean.escalation.type.value, "cpi_with_minimum");
+  assert.equal(clean.escalation.capPct.value, 3);
+  assert.equal(clean.escalation.capPct.found, true);
+  assert.equal(clean.renewal.nonRenewalNoticeDays.found, false);
+  assert.ok(clean.attentionNotes.some((note) => /minimum/i.test(note)));
+
+  const floorFromCap = ContractExtractionSchema.parse(example(CONTRACT_OUTPUT_FORMAT.schema));
+  floorFromCap.document.pageCount = 2;
+  Object.assign(floorFromCap.escalation.type, {
+    found: true, value: "annual_capped", page: 1, confidence: "high", quote: "greater of 3% or CPI",
+  });
+  Object.assign(floorFromCap.escalation.capPct, { found: true, value: 3, page: 1, quote: "3%" });
+  floorFromCap.escalation.summary = "Fees increase by the greater of 3% or CPI each year.";
+  assert.equal(sanitizeExtraction(floorFromCap).escalation.type.value, "cpi_with_minimum");
+
+  // LBCC-style ceiling: "more than … whichever is greater" must stay capped.
+  const ceiling = ContractExtractionSchema.parse(example(CONTRACT_OUTPUT_FORMAT.schema));
+  ceiling.document.pageCount = 2;
+  Object.assign(ceiling.escalation.type, {
+    found: true, value: "annual_capped", page: 1, confidence: "high",
+    quote: "will not propose an annual increase of more than 3% or CPI, whichever is greater",
+  });
+  Object.assign(ceiling.escalation.capPct, { found: true, value: 3, page: 1, quote: "3%" });
+  ceiling.escalation.summary = "ISSI will not propose an annual increase of more than 3% or CPI, whichever is greater.";
+  const kept = sanitizeExtraction(ceiling);
+  assert.equal(kept.escalation.type.value, "annual_capped");
+  assert.ok(!kept.attentionNotes.some((note) => /reclassified from capped/i.test(note)));
+
+  const zeroCap = ContractExtractionSchema.parse(example(CONTRACT_OUTPUT_FORMAT.schema));
+  zeroCap.document.pageCount = 2;
+  Object.assign(zeroCap.escalation.type, { found: true, value: "cpi_indexed", page: 1 });
+  Object.assign(zeroCap.escalation.capPct, { found: true, value: 0, page: 1 });
+  const cleared = sanitizeExtraction(zeroCap);
+  assert.equal(cleared.escalation.type.value, "cpi_indexed");
+  assert.equal(cleared.escalation.capPct.found, false);
+
+  // STSH/NFW-style: equal days copied from without-cause without non-renewal wording → drop.
+  const inferred = ContractExtractionSchema.parse(example(CONTRACT_OUTPUT_FORMAT.schema));
+  inferred.document.pageCount = 3;
+  Object.assign(inferred.renewal.nonRenewalNoticeDays, {
+    found: true, value: 90, page: 2, confidence: "medium", quote: "unless earlier terminated by either Party",
+  });
+  Object.assign(inferred.termination.withoutCauseNoticeDays, {
+    found: true, value: 90, page: 2, confidence: "high", quote: "90 days' written notice without cause",
+  });
+  const dropped = sanitizeExtraction(inferred);
+  assert.equal(dropped.renewal.nonRenewalNoticeDays.found, false);
+  assert.ok(dropped.attentionNotes.some((note) => /Non-renewal notice days cleared/i.test(note)));
+
+  // Real option/non-renewal wording keeps the days even when equal to without-cause.
+  const realNotice = ContractExtractionSchema.parse(example(CONTRACT_OUTPUT_FORMAT.schema));
+  realNotice.document.pageCount = 2;
+  Object.assign(realNotice.renewal.nonRenewalNoticeDays, {
+    found: true, value: 90, page: 1, confidence: "high",
+    quote: "either party may elect not to renew by giving 90 days' notice before the expiration date",
+  });
+  Object.assign(realNotice.termination.withoutCauseNoticeDays, {
+    found: true, value: 90, page: 1, quote: "terminate without cause on 90 days' notice",
+  });
+  assert.equal(sanitizeExtraction(realNotice).renewal.nonRenewalNoticeDays.found, true);
+
+  // LBCC-style option window (30) ≠ without-cause (90) → keep.
+  const optionWindow = ContractExtractionSchema.parse(example(CONTRACT_OUTPUT_FORMAT.schema));
+  optionWindow.document.pageCount = 2;
+  Object.assign(optionWindow.renewal.nonRenewalNoticeDays, {
+    found: true, value: 30, page: 1, quote: "written notice not less than 30 days before expiration to exercise the option",
+  });
+  Object.assign(optionWindow.termination.withoutCauseNoticeDays, {
+    found: true, value: 90, page: 1, quote: "90 days without cause",
+  });
+  assert.equal(sanitizeExtraction(optionWindow).renewal.nonRenewalNoticeDays.found, true);
+  assert.equal(sanitizeExtraction(optionWindow).renewal.nonRenewalNoticeDays.value, 30);
+
+  // Client-only signature → partly_signed.
+  const partial = ContractExtractionSchema.parse(example(CONTRACT_OUTPUT_FORMAT.schema));
+  partial.document.pageCount = 2;
+  partial.document.executionStatus = "unsigned";
+  Object.assign(partial.dates.signedDate, { found: true, value: "2024-05-09", page: 12, quote: "Client 5/9/24" });
+  assert.equal(sanitizeExtraction(partial).document.executionStatus, "partly_signed");
+});
+
 test("confirmation distinguishes missing, zero and irrelevant fees", () => {
   assert.ok(confirmIssues(terms({ managementFeeFlatPeriod: "other" })).blocking.length);
   assert.ok(confirmIssues(terms({ revenueModel: "pct_gross_wages" })).blocking.length);
+  const perVisit = confirmIssues(terms({
+    revenueModel: "fixed_price", managementFeeFlat: null, managementFeeFlatPeriod: "other",
+  }));
+  assert.deepEqual(perVisit.blocking, []);
+  assert.ok(perVisit.warnings.some((w) => /per visit|unit/i.test(w)));
+  const unitRate = confirmIssues(terms({
+    revenueModel: "fixed_price", managementFeeFlat: 85, managementFeeFlatPeriod: "other",
+  }));
+  assert.deepEqual(unitRate.blocking, []);
+  assert.ok(unitRate.warnings.some((w) => /not monthly or annual/i.test(w)));
   const pass = terms({ revenueModel: "pass_through_with_fee", managementFeeFlat: null, fringePct: 20 });
   assert.deepEqual(confirmIssues(pass).blocking, []);
   assert.ok(confirmIssues(pass).warnings.length);
@@ -220,6 +358,12 @@ test("confirmation distinguishes missing, zero and irrelevant fees", () => {
   assert.ok(flat.applicable);
   assert.equal(flat.flatAnnual, 1000);
   assert.equal(flat.needsWages, false);
+  const draft = confirmIssues(terms({ executionStatus: "draft" }));
+  assert.ok(draft.warnings.some((w) => /draft/i.test(w)));
+  const notice = confirmIssues(terms({
+    renewalType: "automatic", renewalTermMonths: 12, nonRenewalNoticeDays: null,
+  }));
+  assert.ok(notice.warnings.some((w) => /Non-renewal notice/i.test(w)));
 });
 
 test("itemized fringe-only pass-through confirms with a warning and exports billed fringe, not a fee", () => {
@@ -288,14 +432,16 @@ test("wage estimates exclude live flat amounts and never double count combined f
 test("legacy threshold and recent healthcare increases", () => {
   const t = terms({ startDate: "2020-01-01", fringeHealthcare: { basis: "pct_of_wages", value: 4.5 } });
   const reasons = legacyReasons(t, "2026-12-15");
+  const all = allLegacyInsights(t, "2026-12-15");
   assert.ok(reasons.some((s) => s.includes("6 years (current: 4.5% of wages)")));
-  assert.ok(reasons.some((s) => s.startsWith("Escalation not confirmed")));
+  assert.ok(all.some((flag) => flag.kind === "data" && flag.reason.startsWith("Escalation not confirmed")));
   assert.ok(!legacyReasons({ ...t, lastHealthcareIncreaseDate: "2025-01-01" }, "2026-12-15")
     .some((s) => s.includes("years")));
   assert.ok(!legacyReasons(t, "2022-12-31").some((s) => s.includes("years")));
-  assert.ok(legacyReasons(t, "2023-01-01").some((s) => s.includes("No documented healthcare increase since 2020-01-01")));
-  assert.ok(legacyReasons({ ...t, startDate: null, signedDate: "2001-01-01" }, "2026-01-01")
-    .some((s) => s.includes("history incomplete")));
+  assert.ok(legacyReasons(t, "2023-01-01").some((s) => /No documented benefits \/ healthcare increase since 2020-01-01/.test(s)));
+  assert.ok(all.some((flag) => flag.kind === "data" && /coverage is not confirmed|not healthcare or fringe/.test(flag.reason)));
+  assert.ok(allLegacyInsights({ ...t, startDate: null, signedDate: "2001-01-01" }, "2026-01-01")
+    .some((flag) => flag.kind === "data" && flag.reason.includes("history incomplete")));
 });
 
 test("healthcare age enters the legacy report on the third anniversary, including leap-day increases", () => {
@@ -308,7 +454,7 @@ test("healthcare age enters the legacy report on the third anniversary, includin
     assert.deepEqual(legacyReasons(confirmedTerms, `${year}-02-27`), []);
     const view = contractView({ ...exampleDocument(), id: "age", status: "active", confirmedTerms }, day);
     assert.equal(view.legacyReasons.length, 1);
-    assert.match(view.legacyReasons[0], lastHealthcareIncreaseDate ? /Last verified healthcare increase/ : /No documented/);
+    assert.match(view.legacyReasons[0], lastHealthcareIncreaseDate ? /Last verified benefits \/ healthcare increase/ : /No documented/);
     assert.match(view.legacyReasons[0], /3 years/);
     const report = buildContractReport([view], "legacy", "xlsx", day);
     assert.ok(report.format === "xlsx");
@@ -512,10 +658,12 @@ test("multiple independent legacy reasons use confirmed evidence, not draft valu
   const view = contractView({ ...c, status: "needs_review", terms: terms({ endDate: null, escalationPresent: true }) }, today);
   assert.equal(view.alertState, "upcoming");
   assert.equal(view.legacyInsights.length, 3);
-  assert.deepEqual(view.legacyInsights.map((flag) => flag.reason), legacyReasons(c.confirmedTerms!, today));
+  assert.equal(view.legacyReasons.length, 2);
+  assert.equal(view.dataReasons.length, 1);
+  assert.deepEqual(view.legacyReasons, legacyReasons(c.confirmedTerms!, today));
   assert.match(view.legacyInsights[1].reason, /2020-01-01.*4.5%/);
   assert.match(view.legacyInsights[1].action, /at least 3 years/);
-  assert.match(view.legacyInsights[2].reason, /not confirmed/);
+  assert.match(view.dataReasons[0], /not confirmed|not healthcare or fringe/);
   assert.equal([view].filter((v) => matches(v, { legacy: "yes" })).length, 1);
   for (const status of ["archived", "scheduled"] as const) {
     const inactive = contractView({ ...c, status }, today);
@@ -671,7 +819,9 @@ test("list filtering and badges use confirmed terms during a re-run and count ea
   assert.equal(matches(archived, { status: "all" }), true);
   assert.equal(matches(review, { search: "ORIGINAL" }), true);
   assert.equal(matches(failed, { segment: "education", model: "flat_management_fee" }), true);
-  assert.deepEqual(summaryCards.map(({ filter }) => rows.filter((row) => matches(row, filter)).length), [1, 1, 1, 1, 1, 1]);
+  // Tracked / Needs action / Needs review / Legacy / In queue / Failed
+  // failed row uses default terms (escalation null → Check data only, not Legacy)
+  assert.deepEqual(summaryCards.map(({ filter }) => rows.filter((row) => matches(row, filter)).length), [1, 1, 1, 0, 1, 1]);
   assert.deepEqual(rows.sort(compareContracts).map((row) => row.id), ["2", "3", "1", "4"]);
 });
 

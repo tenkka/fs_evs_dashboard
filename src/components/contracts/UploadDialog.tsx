@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Upload, X } from "lucide-react";
+import { FolderUp, Upload, X } from "lucide-react";
 import { useAuthedUser } from "@/lib/UserContext";
 import { ACCEPT, BULK_MAX_FILES } from "@/lib/contracts/constants";
 import { contractHash, findDuplicates, uploadContract, validateContractFile } from "@/lib/contracts/contracts";
@@ -28,6 +28,58 @@ type Row = {
 const emptyDraft: VersionDraft = { relationship: null, targetId: null, effectiveDate: null };
 const inputClass = "mt-1 block w-full rounded-md border border-border-hairline bg-surface-1 px-3 py-2";
 const actionClass = "rounded-md bg-series-1 px-4 py-2 font-medium text-white hover:opacity-90 disabled:opacity-50";
+const buttonClass = "rounded-md border border-border-hairline bg-surface-1 px-3 py-2 text-sm font-medium hover:bg-surface-2 disabled:opacity-50";
+
+function isContractFile(name: string) {
+  const lower = name.toLowerCase();
+  return lower.endsWith(".pdf") || lower.endsWith(".docx");
+}
+
+function readEntries(reader: FileSystemDirectoryReader) {
+  return new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
+}
+
+function readFileEntry(entry: FileSystemFileEntry) {
+  return new Promise<File>((resolve, reject) => entry.file(resolve, reject));
+}
+
+/** Collect PDF/DOCX from a dropped folder tree (Chrome / Edge / Safari). */
+async function filesFromDirectoryEntry(entry: FileSystemDirectoryEntry, out: File[]) {
+  const reader = entry.createReader();
+  let batch = await readEntries(reader);
+  while (batch.length) {
+    for (const child of batch) {
+      if (child.isFile) {
+        const file = await readFileEntry(child as FileSystemFileEntry);
+        if (isContractFile(file.name)) out.push(file);
+      } else if (child.isDirectory) {
+        await filesFromDirectoryEntry(child as FileSystemDirectoryEntry, out);
+      }
+    }
+    batch = await readEntries(reader);
+  }
+}
+
+async function filesFromDataTransfer(data: DataTransfer): Promise<File[]> {
+  const items = data.items;
+  if (!items?.length) return Array.from(data.files).filter((file) => isContractFile(file.name));
+  const files: File[] = [];
+  const entries: FileSystemEntry[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const entry = items[i].webkitGetAsEntry?.();
+    if (entry) entries.push(entry);
+  }
+  if (!entries.length) return Array.from(data.files).filter((file) => isContractFile(file.name));
+  for (const entry of entries) {
+    if (entry.isFile) {
+      const file = await readFileEntry(entry as FileSystemFileEntry);
+      if (isContractFile(file.name)) files.push(file);
+    } else if (entry.isDirectory) {
+      await filesFromDirectoryEntry(entry as FileSystemDirectoryEntry, files);
+    }
+  }
+  return files;
+}
 
 function DuplicateDetails({ contract }: { contract: ContractRecord }) {
   return (
@@ -48,6 +100,8 @@ export function UploadDialog({ mode, contracts, facilities, onClose }: {
   const { persona } = useAuthedUser();
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
+  const filesInput = useRef<HTMLInputElement>(null);
+  const folderInput = useRef<HTMLInputElement>(null);
   const controller = useRef<AbortController | null>(null);
   const batchId = useRef("");
   const [checking, setChecking] = useState(false);
@@ -79,14 +133,31 @@ export function UploadDialog({ mode, contracts, facilities, onClose }: {
     };
   }, []);
 
-  async function pick(files: FileList) {
-    if (checking || busy || !files.length) return;
+  async function ingest(list: FileList | File[]) {
+    const all = Array.from(list);
+    const contractsOnly = all.filter((file) => isContractFile(file.name));
+    if (!contractsOnly.length) {
+      setLimitMessage(all.length
+        ? "No PDF or DOCX files found in that selection."
+        : "");
+      setChecking(false);
+      return;
+    }
     const previous = bulk ? rows : [];
     const available = (bulk ? BULK_MAX_FILES : 1) - previous.length;
-    const picked = Array.from(files).slice(0, available);
-    setLimitMessage(files.length > available
-      ? bulk ? "Only 50 files per upload — add the rest in another batch." : "Only one file can be uploaded here."
-      : "");
+    if (available <= 0) {
+      setLimitMessage(bulk ? "Only 50 files per upload — add the rest in another batch." : "Only one file can be uploaded here.");
+      setChecking(false);
+      return;
+    }
+    const picked = contractsOnly.slice(0, available);
+    const skippedOther = all.length - contractsOnly.length;
+    const skippedCap = contractsOnly.length - picked.length;
+    const parts = [
+      skippedCap > 0 ? (bulk ? `Only 50 files per upload — ${skippedCap} left for another batch.` : "Only one file can be uploaded here.") : "",
+      skippedOther > 0 ? `${skippedOther} non-PDF/DOCX file${skippedOther === 1 ? "" : "s"} skipped.` : "",
+    ].filter(Boolean);
+    setLimitMessage(parts.join(" "));
     setNotice("");
     setDraft(emptyDraft);
     setChecking(true);
@@ -115,6 +186,26 @@ export function UploadDialog({ mode, contracts, facilities, onClose }: {
     }
     setRows(next);
     setChecking(false);
+  }
+
+  async function pick(list: FileList | File[]) {
+    if (checking || busy) return;
+    await ingest(list);
+  }
+
+  async function onDrop(event: DragEvent) {
+    event.preventDefault();
+    if (checking || busy) return;
+    setChecking(true);
+    try {
+      const files = bulk
+        ? await filesFromDataTransfer(event.dataTransfer)
+        : Array.from(event.dataTransfer.files);
+      await ingest(files);
+    } catch {
+      setLimitMessage("Could not read that drop. Try Browse files or Choose folder.");
+      setChecking(false);
+    }
   }
 
   function update(index: number, changes: Partial<Row>) {
@@ -172,14 +263,76 @@ export function UploadDialog({ mode, contracts, facilities, onClose }: {
     </div>
   ) : (
     <>
-      <label onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); void pick(e.dataTransfer.files); }}
-        className="flex cursor-pointer flex-col items-center gap-1 rounded-lg border border-dashed border-border-hairline bg-surface-2 px-4 py-6 text-center focus-within:ring-2 focus-within:ring-series-1">
-        <Upload className="mb-1 h-5 w-5 text-series-1" />
-        <span className="font-medium">{checking ? "Checking for duplicates…" : `Drop ${bulk ? "files" : "a file"} here or browse`}</span>
-        <span className="text-xs text-text-muted">PDF or DOCX · Up to 20 MB each{bulk ? " · 50 files per batch" : ""}</span>
-        <input className="sr-only" type="file" multiple={bulk} accept={ACCEPT} disabled={busy || checking}
-          onChange={(event) => { if (event.target.files) void pick(event.target.files); event.target.value = ""; }} />
-      </label>
+      <div
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => void onDrop(e)}
+        className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border-hairline bg-surface-2 px-4 py-6 text-center"
+      >
+        <Upload className="h-5 w-5 text-series-1" />
+        <div>
+          <p className="font-medium">
+            {checking
+              ? "Checking for duplicates…"
+              : bulk
+                ? "Drop files or a folder here"
+                : "Drop a file here or browse"}
+          </p>
+          <p className="mt-1 text-xs text-text-muted">
+            PDF or DOCX · Up to 20 MB each{bulk ? " · 50 files per batch · nested folders OK" : ""}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            className={buttonClass}
+            disabled={busy || checking}
+            onClick={() => filesInput.current?.click()}
+          >
+            Browse files
+          </button>
+          {bulk && (
+            <button
+              type="button"
+              className={buttonClass}
+              disabled={busy || checking}
+              onClick={() => folderInput.current?.click()}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <FolderUp className="h-4 w-4" />
+                Choose folder
+              </span>
+            </button>
+          )}
+        </div>
+        <input
+          ref={filesInput}
+          className="sr-only"
+          type="file"
+          multiple={bulk}
+          accept={ACCEPT}
+          disabled={busy || checking}
+          onChange={(event) => {
+            if (event.target.files) void pick(event.target.files);
+            event.target.value = "";
+          }}
+        />
+        {bulk && (
+          <input
+            ref={(el) => {
+              folderInput.current = el;
+              if (el) el.setAttribute("webkitdirectory", "");
+            }}
+            className="sr-only"
+            type="file"
+            multiple
+            disabled={busy || checking}
+            onChange={(event) => {
+              if (event.target.files) void pick(event.target.files);
+              event.target.value = "";
+            }}
+          />
+        )}
+      </div>
       {limitMessage && <p role="alert" className="mt-2 text-status-critical">{limitMessage}</p>}
       <ul className="mt-3 max-h-64 divide-y divide-border-hairline overflow-auto">
         {rows.map((row, i) => (
