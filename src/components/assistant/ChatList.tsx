@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import clsx from "clsx";
 import { Loader2, MessageSquare, Pencil, SquarePen, Trash2 } from "lucide-react";
+import { useAppDialog } from "@/components/AppDialog";
 import { useAuthedUser } from "@/lib/UserContext";
 import { deleteChat, setChatTitle, useChats, type ChatSummary } from "@/lib/chats";
 import { useAssistantRun } from "./AssistantRunProvider";
@@ -22,6 +23,7 @@ function groupOf(d: Date, now: Date): (typeof GROUPS)[number] {
 
 export function ChatList({ onNavigate }: { onNavigate?: () => void }) {
   const { persona } = useAuthedUser();
+  const { confirm } = useAppDialog();
   const { chats, error } = useChats(persona.id);
   const { run } = useAssistantRun();
   const pathname = usePathname();
@@ -65,7 +67,12 @@ export function ChatList({ onNavigate }: { onNavigate?: () => void }) {
   };
 
   const remove = async (c: ChatSummary) => {
-    if (!confirm("Delete this chat? This can't be undone. Its files stay saved.")) return;
+    if (!await confirm({
+      title: "Delete chat",
+      message: "Delete this chat? This can't be undone. Its files stay saved.",
+      confirmLabel: "Delete",
+      danger: true,
+    })) return;
     setBusyId(c.id);
     setActionError(null);
     try {

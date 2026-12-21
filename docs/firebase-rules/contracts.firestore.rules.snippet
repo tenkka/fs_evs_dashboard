@@ -1,0 +1,42 @@
+// ── Contract Management System (added 2026-12) — only matches NEW collections ──
+// Back up the live rules first. MERGE, NEVER REPLACE. Inside `match /databases/{database}/documents { … }`,
+// paste after the closing brace of the Sprint 1 `match /fileManagerFiles/{fileId}` block.
+// Before publishing, check in Rules Playground:
+// (a) An admin can still get /users/<uid>, /facility/<id> and /assistantChats/<own id>.
+// (b) A manager is denied a read of /contracts/<id>.
+// (c) An admin can create a contract with storagePath "contracts/<id>/original.pdf" and null viewerPath,
+//     but setting either path to "manuals/x.pdf" must deny the create. Test each field separately.
+function cmwIsAdmin() {
+  return request.auth != null
+    && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '').lower() == 'admin';
+}
+function cmwOwnPath(p, contractId) {
+  return p is string && p.matches('contracts/' + contractId + '/[^/]+');
+}
+function cmwViewerOk(data, contractId) {
+  return data.get('viewerPath', null) == null || cmwOwnPath(data.get('viewerPath', null), contractId);
+}
+
+match /contracts/{contractId} {
+  allow read, delete: if cmwIsAdmin();
+  allow create: if cmwIsAdmin()
+      && cmwOwnPath(request.resource.data.get('storagePath', null), contractId)
+      && cmwViewerOk(request.resource.data, contractId);
+  allow update: if cmwIsAdmin()
+      && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['storagePath', 'uploadedByUid', 'uploadedAt', 'kind'])
+      && cmwViewerOk(request.resource.data, contractId);
+
+  match /history/{eventId} {
+    allow read, create, delete: if cmwIsAdmin();
+    allow update: if false; // append-only
+  }
+}
+
+match /contractReports/{reportId} {
+  allow read, delete: if cmwIsAdmin();
+  allow create: if cmwIsAdmin()
+      && request.resource.data.get('storagePath', null) is string
+      && request.resource.data.storagePath.matches('contractReports/' + reportId + '/[^/]+');
+  allow update: if false;
+}
+// ── end of Contract Management System snippet ──

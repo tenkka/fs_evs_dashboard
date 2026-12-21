@@ -17,11 +17,13 @@ import {
   PiggyBank,
   Bot,
   FolderOpen,
+  FileSignature,
   PanelLeftClose,
   PanelLeftOpen,
 } from "lucide-react";
 import clsx from "clsx";
 import { useAuthedUser } from "@/lib/UserContext";
+import { useContractAttentionCount } from "@/lib/contracts/contractsStore";
 import type { Role } from "@/lib/auth";
 import { AccountMenu } from "./AccountMenu";
 
@@ -32,6 +34,7 @@ const COLLAPSED_KEY = "fs-evs-sidebar-collapsed";
 const navItems: { href: string; label: string; employeeLabel?: string; icon: typeof LayoutDashboard; roles: Role[] }[] = [
   { href: "/", label: "Overview", icon: LayoutDashboard, roles: ["manager", "admin"] },
   { href: "/file-manager", label: "File Manager", icon: FolderOpen, roles: ["admin"] },
+  { href: "/contracts", label: "Contract Management System", icon: FileSignature, roles: ["admin"] },
   { href: "/employees", label: "Employees", icon: Users, roles: ["manager", "admin"] },
   { href: "/timesheet", label: "Timesheet", icon: Clock, roles: ["employee", "manager", "admin"] },
   { href: "/scheduling", label: "Scheduling", icon: CalendarRange, roles: ["employee", "manager", "admin"] },
@@ -47,6 +50,7 @@ const navItems: { href: string; label: string; employeeLabel?: string; icon: typ
 export function Sidebar() {
   const pathname = usePathname();
   const { persona } = useAuthedUser();
+  const attention = useContractAttentionCount(persona.role === "admin");
   const visibleItems = navItems.filter((item) => item.roles.includes(persona.role));
   const [collapsed, setCollapsed] = useState(false);
 
@@ -126,7 +130,12 @@ export function Sidebar() {
               )}
             >
               <Icon className="h-4 w-4 shrink-0" />
-              {label}
+              <span className="min-w-0 flex-1 leading-tight">{label}</span>
+              {item.href === "/contracts" && attention > 0 && (
+                <span className="shrink-0 rounded-full bg-status-critical px-2 py-0.5 text-xs font-medium text-white">
+                  {attention}
+                </span>
+              )}
             </Link>
           );
         })}

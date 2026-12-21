@@ -1,10 +1,10 @@
-# Firebase rules for the Assistant chat history + File Manager
+# Firebase rules for Assistant chat history, File Manager and Contract Management
 
-> ⚠️ **MERGE, NEVER REPLACE.** The two `*.snippet` files are **additions**. They go *inside* the
+> ⚠️ **MERGE, NEVER REPLACE.** The `*.snippet` files are **additions**. They go *inside* the
 > client's existing rules, after the last existing rule. Pasting a snippet **instead of** the existing
 > rules would lock every existing page (Users, Shifts, Manuals, Weekly Photos, …) out of its data.
 
-Files in this folder:
+Sprint 1 files (see **Contract Management System** below for Sprint 2):
 
 | File | What it is |
 |---|---|
@@ -45,6 +45,28 @@ whole `storage.rules.snippet` right after that block's closing `}` and **before*
 end `match /b/{bucket}/o {` and `service firebase.storage {`. The current first line is already
 `rules_version = '2';` — leave it as it is. The existing deny-all `match /{allPaths=**} { allow read, write: if false; }`
 stays; it doesn't block `fileManager/` because any matching `allow` grants access.
+
+## Contract Management System
+
+Manual steps for the Firebase project owner. **Merge, never replace.** First confirm that the
+`contracts` and `contractReports` collections and corresponding Storage prefixes are unused.
+Back up both **live** rulesets outside the repository, including Sprint 1. The old snapshots
+in this folder predate Sprint 1. Verify that admin roles are controlled by a trusted administrator
+before using confidential documents (see the role note below).
+
+1. Firestore: paste `contracts.firestore.rules.snippet` immediately after the closing brace of
+   `match /fileManagerFiles/{fileId}`, still inside `match /databases/{database}/documents`.
+2. Storage: paste `contracts.storage.rules.snippet` immediately after the closing brace of
+   `match /fileManager/{folderId}/{fileId}/{fileName}`, still inside `match /b/{bucket}/o`.
+   Keep rules version 2 and the existing Firestore read permission.
+3. Before publishing, check in Rules Playground:
+   - An admin can still get `/users/<uid>`, `/facility/<id>` and `/assistantChats/<own id>`.
+   - A manager is denied access to `/contracts/<id>`.
+   - An admin can create a contract with `storagePath: "contracts/<id>/original.pdf"` and
+     `viewerPath: null`. Changing either path separately to `manuals/x.pdf` must deny creation.
+4. Publish only after the checks pass. Restore the backed-up versions if rollback is needed.
+   For inline PDF previews, preserve existing bucket CORS entries and include the actual preview
+   and production origins. Otherwise the viewer uses **Open in new tab**.
 
 ## Notes for the client (not changed by this work)
 
