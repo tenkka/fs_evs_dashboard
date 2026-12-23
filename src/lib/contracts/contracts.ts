@@ -13,6 +13,7 @@ import { historyDiff, termsDraftZod } from "./terms";
 import { contractDocument, versionDraftSchema } from "./documents";
 import { isTracked } from "./status";
 import { userChange, type ContractRecord } from "./transactions";
+import { agreementChain } from "./versions";
 
 export function archiveContract(c: ContractRecord, reason: NonNullable<ContractDoc["archivedReason"]>, actor: Persona) {
   return userChange(c, actor, (current) => current.status === "active" && !current.supersededById ? {
@@ -76,9 +77,13 @@ export function saveDraft(c: ContractRecord, draft: ContractTerms, title: string
 }
 
 export function requestRerun(c: ContractRecord, actor: Persona) {
-  return userChange(c, actor, (current) => !current.supersededById && ["active", "needs_review"].includes(current.status) ? {
-    data: { status: "queued", processingError: null, errorRetryable: true }, event: { type: "rerun_ai" },
-  } : null);
+  return userChange(c, actor, (current) => {
+    const currentVersion = !current.supersededById && ["active", "needs_review"].includes(current.status);
+    const supersededRerun = current.status === "archived" && !!current.supersededById && !!current.confirmedTerms;
+    return currentVersion || supersededRerun ? {
+      data: { status: "queued", processingError: null, errorRetryable: true }, event: { type: "rerun_ai" },
+    } : null;
+  });
 }
 
 export function discardRerun(c: ContractRecord, actor: Persona) {
@@ -87,7 +92,9 @@ export function discardRerun(c: ContractRecord, actor: Persona) {
     return {
       data: {
         terms: current.confirmedTerms, versionDraft: null, ...syncTitle(current, current.confirmedTerms, current.title),
-        status: "active", processingError: null, errorRetryable: true,
+        status: current.supersededById ? "archived" : "active",
+        archivedReason: current.supersededById ? "superseded" : null,
+        processingError: null, errorRetryable: true,
       }, event: { type: "rerun_discarded" },
     };
   });
@@ -109,24 +116,11 @@ export async function getViewerSource(c: Pick<ContractRecord, "id" | "viewerPath
   }
 }
 
-export async function deleteContract(c: ContractRecord, duplicateOf?: ContractRecord) {
+async function purgeContract(c: ContractRecord) {
   if (!db) throw new Error("Database unavailable.");
   const parent = doc(db, CONTRACT_COLLECTIONS.contracts, c.id);
   const history = collection(parent, CONTRACT_COLLECTIONS.history);
   const original = ownedPath(c, c.storagePath);
-  // Lock before touching Storage. A concurrent review must not link a record
-  // between the deletion check and removal of its files.
-  await runTransaction(db, async (tx) => {
-    const current = contractDocument.parse((await tx.get(parent)).data());
-    if (current.previousVersionId || current.supersededById || current.uploadPending || current.storagePath !== original ||
-        current.updatedAt.getTime() !== c.updatedAt.getTime()) throw new Error("Cannot delete this version.");
-    if (duplicateOf) {
-      const originalDoc = await tx.get(doc(parent.parent, duplicateOf.id));
-      if (duplicateOf.id === c.id || current.confirmedTerms || !originalDoc.exists() ||
-          originalDoc.data().deleting || originalDoc.data().uploadPending) throw new Error("Check the original document.");
-    }
-    tx.update(parent, { deleting: true, updatedAt: serverTimestamp() });
-  });
   await deleteOwnObject(original);
   if (c.kind === "docx") await deleteOwnObject(`${CONTRACT_COLLECTIONS.contracts}/${c.id}/converted.pdf`);
   const events = [...(await getDocs(history)).docs];
@@ -136,11 +130,56 @@ export async function deleteContract(c: ContractRecord, duplicateOf?: ContractRe
     const chunk = events.splice(0, 450);
     await runTransaction(db, async (tx) => {
       const live = (await tx.get(parent)).data();
-      if (!live?.deleting || live.storagePath !== original) throw new Error("Contract changed.");
+      if (!live) return;
+      if (!live.deleting || live.storagePath !== original) throw new Error("Contract changed.");
       for (const event of chunk) tx.delete(event.ref);
       if (!events.length) tx.delete(parent);
     });
   } while (events.length);
+}
+
+export async function deleteContract(c: ContractRecord, duplicateOf?: ContractRecord) {
+  if (!db) throw new Error("Database unavailable.");
+  const firestore = db;
+  const parent = doc(firestore, CONTRACT_COLLECTIONS.contracts, c.id);
+  const original = ownedPath(c, c.storagePath);
+  if (duplicateOf) {
+    // Lock before touching Storage. A concurrent review must not link a record
+    // between the deletion check and removal of its files.
+    await runTransaction(firestore, async (tx) => {
+      const current = contractDocument.parse((await tx.get(parent)).data());
+      if (current.previousVersionId || current.supersededById || current.uploadPending || current.storagePath !== original ||
+          current.updatedAt.getTime() !== c.updatedAt.getTime()) throw new Error("Cannot delete this version.");
+      const originalDoc = await tx.get(doc(parent.parent, duplicateOf.id));
+      if (duplicateOf.id === c.id || current.confirmedTerms || !originalDoc.exists() ||
+          originalDoc.data().deleting || originalDoc.data().uploadPending) throw new Error("Check the original document.");
+      tx.update(parent, { deleting: true, updatedAt: serverTimestamp() });
+    });
+    await purgeContract(c);
+    return;
+  }
+  const snapshot = await getDocs(collection(firestore, CONTRACT_COLLECTIONS.contracts));
+  const records = snapshot.docs.flatMap((item) => {
+    const parsed = contractDocument.safeParse(item.data());
+    return parsed.success ? [{ id: item.id, ...parsed.data }] : [];
+  });
+  const anchor = records.find((item) => item.id === c.id);
+  if (!anchor || anchor.storagePath !== original || anchor.updatedAt.getTime() !== c.updatedAt.getTime()) {
+    throw new Error("Cannot delete this version.");
+  }
+  const chain = agreementChain(records, anchor);
+  if (chain.some((item) => item.uploadPending)) throw new Error("Cannot delete this version.");
+  // Mark the whole agreement first so a later version cannot be linked mid-delete.
+  await runTransaction(firestore, async (tx) => {
+    const live = await Promise.all(chain.map((item) => tx.get(doc(firestore, CONTRACT_COLLECTIONS.contracts, item.id))));
+    for (const [index, snap] of live.entries()) {
+      if (!snap.exists()) continue;
+      const current = contractDocument.parse(snap.data());
+      if (current.uploadPending || current.storagePath !== chain[index].storagePath) throw new Error("Cannot delete this version.");
+      tx.update(snap.ref, { deleting: true, updatedAt: serverTimestamp() });
+    }
+  });
+  for (const item of chain) await purgeContract(item);
 }
 
 export function retryContract(c: ContractRecord, actor: Persona) {

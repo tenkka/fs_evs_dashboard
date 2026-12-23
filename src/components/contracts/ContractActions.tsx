@@ -6,16 +6,22 @@ import { useAppDialog } from "@/components/AppDialog";
 import { useAuthedUser } from "@/lib/UserContext";
 import { deleteContract, discardRerun, requestRerun, retryContract } from "@/lib/contracts/contracts";
 import type { ContractView } from "@/lib/contracts/list";
-import { linked } from "@/lib/contracts/versions";
+import { useContracts } from "@/lib/contracts/contractsStore";
+import { agreementChain, linked } from "@/lib/contracts/versions";
 import { button } from "./TermFields";
 
 export function ContractActions({ contract: c, disabled }: { contract: ContractView; disabled?: boolean }) {
   const { persona } = useAuthedUser();
   const { confirm, prompt } = useAppDialog();
   const router = useRouter();
+  const { contracts } = useContracts();
+  const chain = contracts ? agreementChain(contracts, c) : [c];
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const running = c.status === "queued" || c.status === "processing";
+  const canRerun = ["needs_review", "active"].includes(c.status)
+    || (running && !!c.confirmedTerms)
+    || (c.status === "archived" && !!c.supersededById && !!c.confirmedTerms);
   async function execute(operation: () => Promise<void>) {
     setBusy(true);
     setError(false);
@@ -34,7 +40,9 @@ export function ContractActions({ contract: c, disabled }: { contract: ContractV
   async function remove() {
     const typed = await prompt({
       title: "Delete contract",
-      message: "Permanently delete this contract, its files and history? Type DELETE to continue.",
+      message: linked(c) || chain.length > 1
+        ? `Permanently delete this agreement and all ${chain.length} linked documents, including their files and history? Type DELETE to continue.`
+        : "Permanently delete this contract, its files and history? Type DELETE to continue.",
       placeholder: "DELETE",
       match: "DELETE",
       confirmLabel: "Delete",
@@ -44,7 +52,7 @@ export function ContractActions({ contract: c, disabled }: { contract: ContractV
   }
   return (
     <fieldset disabled={disabled || busy} className="flex flex-wrap items-center gap-2">
-      {!c.supersededById && (c.status === "needs_review" || c.status === "active" || (running && c.confirmedTerms)) &&
+      {canRerun &&
         <button className={button} disabled={running} title={running ? "Wait for the AI re-run to finish" : undefined}
           onClick={() => void rerun()}>Re-run AI</button>}
       {c.status === "failed" && (c.errorRetryable
@@ -53,7 +61,7 @@ export function ContractActions({ contract: c, disabled }: { contract: ContractV
           <button className={button} onClick={() => execute(() => retryContract(c, persona))}>Retry anyway</button></details>)}
       {c.confirmedTerms && (c.status === "failed" || c.status === "needs_review") &&
         <button className={button} onClick={() => execute(() => discardRerun(c, persona))}>Discard re-run</button>}
-      {!linked(c) && <button className={`${button} text-status-critical`} onClick={() => void remove()}>{c.deleting ? "Retry deletion" : "Delete"}</button>}
+      <button className={`${button} text-status-critical`} onClick={() => void remove()}>{c.deleting ? "Retry deletion" : "Delete"}</button>
       {error && <span role="alert" className="text-status-critical">Action failed. Refresh and try again.</span>}
     </fieldset>
   );

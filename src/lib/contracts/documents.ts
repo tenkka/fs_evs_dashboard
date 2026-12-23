@@ -13,6 +13,8 @@ const date = z.string().refine(isValidISODate).nullable();
 const relationship = z.enum(["independent", "renewal", "amendment", "replacement"]);
 const reviewFields = {
   amendmentFields: z.array(termsDraftZod.keyof()).optional(),
+  changesApproved: z.boolean().optional(),
+  summariesRewritten: z.boolean().optional(),
   manualRate: z.boolean().optional(),
   manualDate: date.optional(),
   manualReason: z.string().max(300).optional(),

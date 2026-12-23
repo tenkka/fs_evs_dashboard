@@ -99,7 +99,7 @@ export function legacyReasons(t: ContractTerms, today: string, history?: Healthc
   return legacyInsights(t, today, history).filter((flag) => flag.kind === "legacy").map((flag) => flag.reason);
 }
 
-export const FRINGE_LABEL = "Fringe billed (includes an ISSI margin the contract doesn't state)";
+export const FRINGE_LABEL = "Fringe billed";
 
 export function revenueFromTerms(t: ContractTerms) {
   if (!t.revenueModel || t.revenueModel === "profit_and_loss" || t.revenueModel === "other") {

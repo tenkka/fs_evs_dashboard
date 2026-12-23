@@ -80,7 +80,7 @@ export function Sidebar() {
 
   if (collapsed) {
     return (
-      <div className="relative hidden md:block">
+      <div className="relative hidden h-full md:block">
         <button
           onClick={toggle}
           aria-label="Show sidebar"
@@ -94,7 +94,7 @@ export function Sidebar() {
   }
 
   return (
-    <aside className="hidden md:flex md:w-60 md:flex-col md:shrink-0 border-r border-border-hairline bg-surface-1">
+    <aside className="hidden h-full overflow-y-auto md:flex md:w-60 md:flex-col md:shrink-0 border-r border-border-hairline bg-surface-1">
       <div className="flex items-center gap-2 px-5 h-16 border-b border-border-hairline">
         <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-series-1 text-white">
           <UtensilsCrossed className="h-4 w-4" />

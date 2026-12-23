@@ -2,6 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { COMPACT_OUTPUT_FORMAT, parseCompactExtraction } from "@/lib/contracts/jsonSchema";
 import { sanitizeExtraction } from "@/lib/contracts/extractionSchema";
 import { EXTRACTION_SYSTEM_PROMPT, EXTRACTION_USER_PROMPT } from "@/lib/contracts/prompt";
+import { CLAUDE_MODEL, lastText } from "@/lib/server/claude";
 import { contractError, contractErrorResponse, contractRequest, fetchContractFile } from "@/lib/server/contractsGuard";
 import { contractExtractionError } from "@/lib/server/contractExtractionError";
 
@@ -17,7 +18,7 @@ export async function POST(request: Request) {
     const client = new Anthropic({ maxRetries: 0 });
     const started = Date.now();
     const stream = client.beta.messages.stream({
-      model: "claude-opus-5-5", max_tokens: 32000,
+      model: CLAUDE_MODEL, max_tokens: 32000,
       betas: ["server-side-fallback-2026-07-01"], fallbacks: "default",
       output_config: { effort: "high", format: COMPACT_OUTPUT_FORMAT },
       system: EXTRACTION_SYSTEM_PROMPT,
@@ -31,10 +32,15 @@ Use placeholders (empty, zero, false or an allowed enum) for missing values and 
     const result = await stream.finalMessage();
     if (result.stop_reason === "refusal") return contractError(422, "The AI declined to process this document.", false);
     if (result.stop_reason === "max_tokens") return contractError(502, "The AI response was cut off — retry.", true);
+    if (result.stop_reason === "model_context_window_exceeded") {
+      return contractError(422, "The request exceeds the AI model’s context limit.", false);
+    }
+    if (String(result.stop_reason) === "schema_enforcement_failed") {
+      return contractError(502, "The AI returned an unexpected format — retry.", true);
+    }
     if (result.stop_reason !== "end_turn") return contractError(502, `AI stopped (${result.stop_reason}) — retry.`, true);
     try {
-      const text = result.content.map((part) => part.type === "text" ? part.text : "").join("");
-      const extraction = sanitizeExtraction(parseCompactExtraction(JSON.parse(text)));
+      const extraction = sanitizeExtraction(parseCompactExtraction(JSON.parse(lastText(result.content))));
       return Response.json({
         extraction, model: result.model,
         usage: { inputTokens: result.usage.input_tokens, outputTokens: result.usage.output_tokens, durationMs: Date.now() - started },

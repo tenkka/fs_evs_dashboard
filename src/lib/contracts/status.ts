@@ -28,13 +28,18 @@ export function canTransition(from: ContractStatus, to: ContractStatus, context:
       return to === "queued" || (to === "active" && !!context.hasConfirmedTerms);
     case "active": return to === "active" || to === "queued" || to === "archived";
     case "scheduled": return to === "active";
-    case "archived": return context.hasConfirmedTerms ? to === "active" : to === "needs_review";
+    case "archived":
+      if (to === "queued") return !!context.hasConfirmedTerms;
+      return context.hasConfirmedTerms ? to === "active" : to === "needs_review";
   }
 }
 
-type StatusFields = Pick<ContractDoc, "status" | "confirmedTerms">;
+type StatusFields = Pick<ContractDoc, "status" | "confirmedTerms"> & { supersededById?: string | null };
 export function isTracked<T extends StatusFields>(c: T): c is T & { confirmedTerms: NonNullable<T["confirmedTerms"]> } {
-  return c.confirmedTerms != null && c.status !== "archived" && c.status !== "scheduled";
+  if (c.confirmedTerms == null || c.status === "archived" || c.status === "scheduled") return false;
+  // A future version can point at this file before it takes effect. Keep the
+  // current active agreement tracked, but do not count a superseded re-review.
+  return !c.supersededById || c.status === "active";
 }
 
 export function statusLabel(c: StatusFields & Pick<ContractDoc, "processingStage">): string {

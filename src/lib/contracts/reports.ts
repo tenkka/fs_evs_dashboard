@@ -81,9 +81,9 @@ function register(rows: Row[]) {
   return sheet("Register", [
     "Title", "Client", "ISSI entity", "State", "Segment", "Services", "Document", "Execution",
     ["Signed", "date"], ["Start", "date"], ["End", "date"], ["Term months", "number"], "Renewal",
-    ["Renewal months", "number"], ["Notice days", "number"], "For cause", ["Cure days", "number"],
+    ["Renewal months", "number"], ["Notice days", "number"], ["Notice max days", "number"], "For cause", ["Cure days", "number"],
     "Without cause", ["Termination notice days", "number"], "Termination summary", "Model",
-    ["Flat fee", "currency"], "Period", ["Fee %", "percent"], ["Fringe % (includes unstated ISSI margin)", "percent"],
+    ["Flat fee", "currency"], "Period", ["Fee %", "percent"], ["Fringe %", "percent"],
     "Fringe includes", ...components, "Wages passed through", ["Payment days", "number"], "Revenue summary",
     "Escalation present", "Escalation type", ["Cap %", "percent"], "Applies to", "Escalation summary",
     "Facility", ["Last healthcare increase", "date"], "Summary", ["Next date", "date"], "Alert", "Legacy",
@@ -93,6 +93,7 @@ function register(rows: Row[]) {
       client, t.clientName, t.issiEntityName, t.clientState, segment, t.serviceLines.join(", "), t.documentType, t.executionStatus,
       t.signedDate, t.startDate, t.endDate, t.initialTermMonths, t.renewalType,
       visible.has("renewalTermMonths") ? t.renewalTermMonths : null, visible.has("nonRenewalNoticeDays") ? t.nonRenewalNoticeDays : null,
+      visible.has("nonRenewalNoticeMaxDays") ? t.nonRenewalNoticeMaxDays : null,
       yesNo(t.forCauseAllowed), visible.has("forCauseCureDays") ? t.forCauseCureDays : null, yesNo(t.withoutCauseAllowed),
       visible.has("withoutCauseNoticeDays") ? t.withoutCauseNoticeDays : null, t.terminationSummary, model,
       visible.has("managementFeeFlat") ? t.managementFeeFlat : null, visible.has("managementFeeFlat") ? t.managementFeeFlatPeriod : null,
@@ -174,7 +175,7 @@ export function buildContractReport(contracts: ContractView[], kind: Kind, forma
       case "revenue":
         sheets.push(sheet("Revenue", ["Client", "Segment", "Model", ["Flat fee", "currency"], "Fee period", ["Flat fee per year", "currency"],
           ["Fee %", "percent"], ["Fringe %", "percent"], "Healthcare rate", ["Management fee per year from wages", "currency"],
-          ["Fringe billed/year (includes unstated ISSI margin)", "currency"], "Estimate status"],
+          ["Fringe billed/year", "currency"], "Estimate status"],
         rows.map(({ t, visible, client, segment, model, flat, healthcare, wages, fringe, status }) => [
           client, segment, model, visible.has("managementFeeFlat") ? t.managementFeeFlat : null,
           visible.has("managementFeeFlat") ? t.managementFeeFlatPeriod : null, flat,

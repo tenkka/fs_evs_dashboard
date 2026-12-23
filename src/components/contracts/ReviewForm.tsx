@@ -1,64 +1,124 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAppDialog } from "@/components/AppDialog";
 import { useAuthedUser } from "@/lib/UserContext";
 import { deleteContract, saveDraft, syncTitle } from "@/lib/contracts/contracts";
 import { confirmVersion } from "@/lib/contracts/versionWrites";
-import { initialVersion, linked, planVersions, reviewContext, reviewedTerms, VersionError } from "@/lib/contracts/versions";
+import { initialVersion, linked, linkedDocuments, planVersions, reviewContext, reviewedTerms, VersionError } from "@/lib/contracts/versions";
 import { computeKeyDates, legacyReasons } from "@/lib/contracts/compute";
 import { useContracts, useToday } from "@/lib/contracts/contractsStore";
-import { attentionFields, confirmIssues, termsDraftZod } from "@/lib/contracts/terms";
+import { amendmentFieldsAfterEdit, detectAmendmentChanges, type ReviewSummaryField } from "@/lib/contracts/comparison";
+import { attentionFields, confirmIssues, termsDraftZod, toTerms } from "@/lib/contracts/terms";
+import type { ContractExtraction } from "@/lib/contracts/extractionSchema";
+import { rewriteAmendedSummaries } from "@/lib/contracts/summarize";
 import type { ContractView } from "@/lib/contracts/list";
 import type { ContractTerms } from "@/lib/contracts/types";
 import { ContractActions } from "./ContractActions";
-import { ContractViewer, useViewer } from "./ContractViewer";
+import { LinkedContractViewer } from "./LinkedContractViewer";
 import { TermFields, button, inputClass, primary, human } from "./TermFields";
 import { VersionReview } from "./VersionReview";
 
-export function ReviewForm({ contract: c, initial, reviews = [], onClose, focusField }: {
+function withExtractedNoticeWindow(terms: ContractTerms, extraction: ContractExtraction | null) {
+  if (!extraction || terms.nonRenewalNoticeMaxDays != null) return terms;
+  const extracted = toTerms(extraction);
+  if (extracted.nonRenewalNoticeMaxDays == null) return terms;
+  return {
+    ...terms,
+    nonRenewalNoticeDays: terms.nonRenewalNoticeDays ?? extracted.nonRenewalNoticeDays,
+    nonRenewalNoticeMaxDays: extracted.nonRenewalNoticeMaxDays,
+  };
+}
+
+export function ReviewForm({ contract: c, initial, reviews = [], onClose, focusField, fill }: {
   contract: ContractView; initial: ContractTerms; reviews?: ContractView[]; onClose?: () => void;
   focusField?: "general" | "rate" | "date";
+  fill?: boolean;
 }) {
   const editing = !!onClose;
   const router = useRouter();
   const { persona } = useAuthedUser();
   const { confirm } = useAppDialog();
-  const viewer = useViewer(c);
   const today = useToday();
   const { contracts } = useContracts();
-  const records = contracts ?? [];
+  const records = useMemo(() => contracts ?? [], [contracts]);
   const [choice, setChoice] = useState(() => initialVersion(c, initial));
-  const [terms, setTerms] = useState(initial);
+  const documents = linkedDocuments(records, c, choice.targetId, choice.relationship);
+  const [docPage, setDocPage] = useState(1);
+  const [terms, setTerms] = useState(() => withExtractedNoticeWindow(initial, c.extraction));
   const [title, setTitle] = useState(c.title);
   const [busy, setBusy] = useState(false);
+  const [rewriting, setRewriting] = useState(false);
   const [message, setMessage] = useState("");
   const [baseline, setBaseline] = useState(c);
   const position = reviews.findIndex((item) => item.id === c.id);
   const next = reviews[position + 1];
   const previous = reviews[position - 1];
   const context = reviewContext(records, baseline, choice);
-  const { terms: consolidated, history } = reviewedTerms(context.previous, terms, choice);
-  const amendmentFields = choice.relationship === "amendment" && context.previous ? choice.amendmentFields ?? [] : undefined;
-  const attention = c.extraction ? attentionFields(consolidated, c.extraction)
-    .filter((field) => !amendmentFields || amendmentFields.includes(field)).length : 0;
+  const pendingAmendment = choice.relationship === "amendment" && !choice.changesApproved && !baseline.confirmedTerms;
+  const awaitingRewrite = choice.relationship === "amendment" && !!choice.changesApproved && !choice.summariesRewritten
+    && !!context.previous?.confirmedTerms;
+  const reviewChoice = pendingAmendment ? { ...choice, amendmentFields: [] } : choice;
+  const { terms: consolidated, history } = reviewedTerms(context.previous, terms, reviewChoice);
+  const amendmentFields = choice.relationship === "amendment" && context.previous && !pendingAmendment
+    ? choice.amendmentFields ?? [] : undefined;
+  const detectedAmendmentFields = choice.relationship === "amendment" && context.previous?.confirmedTerms
+    ? detectAmendmentChanges(context.previous.confirmedTerms, terms, c.extraction) : [];
+  const displayedTerms = pendingAmendment ? terms : consolidated;
+  const attention = c.extraction ? attentionFields(displayedTerms, c.extraction)
+    .filter((field) => pendingAmendment || !amendmentFields || amendmentFields.includes(field)).length : 0;
   const duplicate = choice.relationship === "duplicate";
   const issues = confirmIssues(consolidated);
   const parsed = termsDraftZod.safeParse(terms);
   const dates = parsed.success ? computeKeyDates(consolidated, today) : null;
   const legacy = parsed.success ? legacyReasons(consolidated, today, history) : [];
+  const rewriteSummaries = useCallback(async (nextChoice = choice, fields = nextChoice.amendmentFields ?? []) => {
+    const previous = reviewContext(records, baseline, nextChoice).previous;
+    if (!previous?.confirmedTerms) return { choice: nextChoice, terms };
+    setRewriting(true);
+    setMessage("");
+    try {
+      const { summaries, usedFallback } = await rewriteAmendedSummaries(
+        baseline, previous, terms, fields, !nextChoice.summariesRewritten,
+      );
+      const nextTerms = { ...terms, ...summaries };
+      setTerms(nextTerms);
+      const rewritten = { ...nextChoice, amendmentFields: fields, changesApproved: true, summariesRewritten: true };
+      setChoice(rewritten);
+      if (usedFallback) setMessage("Summaries were rebuilt from the original agreement. Check them before confirming.");
+      return { choice: rewritten, terms: nextTerms };
+    } finally {
+      setRewriting(false);
+    }
+  }, [baseline, choice, records, terms]);
+  const rewriteOnce = useRef<string | null>(null);
+  useEffect(() => {
+    if (!baseline.confirmedTerms || !awaitingRewrite) return;
+    const key = `${baseline.id}:${baseline.updatedAt.getTime()}`;
+    if (rewriteOnce.current === key) return;
+    rewriteOnce.current = key;
+    void rewriteSummaries(choice, choice.amendmentFields ?? []);
+  }, [awaitingRewrite, baseline, choice, rewriteSummaries]);
   function editTerms(edited: ContractTerms) {
-    const changed = termsDraftZod.keyof().options.filter((key) => edited[key] !== consolidated[key]);
+    const changed = termsDraftZod.keyof().options.filter((key) => edited[key] !== displayedTerms[key]);
+    if (!changed.length) return;
     setTerms({ ...terms, ...Object.fromEntries(changed.map((key) => [key, edited[key]])) });
     setChoice({
       ...choice,
       ...(changed.includes("fringeHealthcare") && { manualRate: true }),
       ...(changed.includes("startDate") && !linked(baseline) && choice.effectiveDate === terms.startDate &&
         { effectiveDate: edited.startDate }),
-      ...(choice.relationship === "amendment" && { amendmentFields: [...new Set([...(choice.amendmentFields ?? []), ...changed])] }),
+      ...(choice.relationship === "amendment" && {
+        amendmentFields: amendmentFieldsAfterEdit(choice.amendmentFields ?? [], detectedAmendmentFields, changed),
+        summariesRewritten: pendingAmendment ? false : choice.summariesRewritten || changed.some((field) =>
+          field === "summary" || field === "revenueSummary" || field === "escalationSummary" || field === "terminationSummary"),
+      }),
     });
+  }
+  function editSummary(field: ReviewSummaryField, value: string) {
+    editTerms({ ...displayedTerms, [field]: value });
   }
   async function persist(confirming: boolean) {
     if (confirming && duplicate) {
@@ -86,7 +146,14 @@ export function ReviewForm({ contract: c, initial, reviews = [], onClose, focusF
     setMessage("");
     try {
       if (confirming) {
-        planVersions(records, baseline, parsed.data, choice, today);
+        let review = choice;
+        let draft = parsed.data;
+        if (choice.relationship === "amendment" && context.previous?.confirmedTerms && !choice.summariesRewritten) {
+          const rewritten = await rewriteSummaries(choice, choice.amendmentFields ?? []);
+          review = rewritten.choice;
+          draft = rewritten.terms;
+        }
+        planVersions(records, baseline, draft, review, today);
         const prompts = [...issues.warnings];
         if (context.previous && !linked(baseline)) {
           prompts.push(`Confirm and supersede ${context.previous.title} effective ${choice.effectiveDate}?`);
@@ -99,7 +166,7 @@ export function ReviewForm({ contract: c, initial, reviews = [], onClose, focusF
           confirmLabel: "Confirm",
         })) return;
         const target = next?.id ?? previous?.id;
-        await confirmVersion(baseline, parsed.data, syncTitle(baseline, consolidated, title), persona, choice, records);
+        await confirmVersion(baseline, draft, syncTitle(baseline, reviewedTerms(context.previous, draft, review).terms, title), persona, review, records);
         if (onClose) onClose();
         else router.push(target ? `/contracts/${target}` : "/contracts");
       } else {
@@ -119,25 +186,55 @@ export function ReviewForm({ contract: c, initial, reviews = [], onClose, focusF
     setMessage("Saved.");
   }
   return (
-    <>
+    <div className={fill ? "flex min-h-0 flex-1 flex-col gap-4 overflow-hidden" : undefined}>
       {!editing && <nav className="flex items-center justify-end gap-3">
         {previous && <Link className={button} href={`/contracts/${previous.id}`}>← Prev</Link>}
         <span>{position + 1} of {reviews.length}</span>
         {next && <Link className={button} href={`/contracts/${next.id}`}>Next →</Link>}
       </nav>}
       {!duplicate && !!issues.warnings.length && <div className="rounded-md bg-amber-50 p-3 text-amber-900">{issues.warnings.join(" · ")}</div>}
-      <div className="grid items-start gap-4 lg:grid-cols-2">
-        <div className="lg:sticky lg:top-3"><ContractViewer viewer={viewer} scanned={c.extraction?.document.scanned} /></div>
-        <section className="min-w-0 rounded-lg border border-border-hairline bg-surface-1 px-4 pt-4">
+      <div className={`grid gap-4 lg:grid-cols-2 ${fill ? "min-h-0 flex-1 items-stretch overflow-hidden max-lg:grid-rows-[minmax(14rem,38vh)_minmax(0,1fr)]" : "items-start"}`}>
+        <div className={fill ? "min-h-0 h-full overflow-auto" : "lg:sticky lg:top-3"}>
+          <LinkedContractViewer documents={documents} currentId={c.id} page={docPage} />
+        </div>
+        <section className={`min-w-0 rounded-lg border border-border-hairline bg-surface-1 px-4 pt-4 ${fill ? "min-h-0 h-full overflow-y-auto" : ""}`}>
           <h2 className="mb-3 font-semibold">{editing ? "Edit contract" : `Extracted by AI — please check · ${attention} fields need attention`}</h2>
-          <fieldset disabled={busy} className="min-w-0">
+          {!duplicate && <p className="mb-3 text-sm text-text-secondary">
+            {pendingAmendment
+              ? "AI extracted knowledge from this document only. Edit any field if the AI is wrong, then approve the change list."
+              : "AI extracted this document. Edit any field if the AI is wrong, then confirm."}
+          </p>}
+          <fieldset disabled={busy || rewriting} className="min-w-0">
             <label className="mb-4 block text-xs font-medium">Title
               <input className={`${inputClass} mt-1`} value={title} onChange={(event) => setTitle(event.target.value)} />
             </label>
             <VersionReview current={baseline} raw={terms} choice={choice} records={records} update={setChoice} focusDate={focusField === "date"}
-              restoreRate={(fringeHealthcare) => setTerms({ ...terms, fringeHealthcare })} />
-            {!duplicate && <TermFields terms={consolidated} onChange={editTerms} extraction={c.extraction} jump={viewer.jump}
-              focusRate={focusField === "rate"} amendmentFields={amendmentFields} previous={editing ? null : c.confirmedTerms} />}
+              restoreRate={(fringeHealthcare) => setTerms({ ...terms, fringeHealthcare })} rewriting={rewriting}
+              onApproveAmendment={(fields) => {
+                const next = { ...choice, changesApproved: true, amendmentFields: fields, summariesRewritten: false,
+                  manualRate: !!choice.manualRate && fields.includes("fringeHealthcare") };
+                setChoice(next);
+                void rewriteSummaries(next, fields);
+              }}
+              onEditAmendment={() => {
+                if (c.extraction) setTerms({
+                  ...terms, summary: c.extraction.summary, revenueSummary: c.extraction.revenue.summary,
+                  escalationSummary: c.extraction.escalation.summary, terminationSummary: c.extraction.termination.summary,
+                });
+                setChoice({ ...choice, changesApproved: false, summariesRewritten: false });
+              }}
+              onSummaryChange={editSummary} />
+            {!duplicate && !awaitingRewrite && !rewriting && <TermFields terms={displayedTerms} onChange={editTerms} extraction={c.extraction} jump={setDocPage}
+              focusRate={focusField === "rate"} amendmentFields={amendmentFields} previous={editing ? null : c.confirmedTerms}
+              showAll={pendingAmendment} />}
+            {(awaitingRewrite || rewriting) && <p className="mb-4 text-sm text-text-secondary">
+              Rewriting the current summaries from the original agreement and this amendment…
+            </p>}
+            {choice.relationship === "amendment" && context.previous?.confirmedTerms && baseline.confirmedTerms &&
+              <button type="button" className={`${button} mb-4`} disabled={busy || rewriting}
+                onClick={() => void rewriteSummaries(choice, choice.amendmentFields ?? [])}>
+                Rewrite summaries
+              </button>}
           </fieldset>
           {!!c.extraction?.attentionNotes.length && <details className="mb-4">
             <summary className="cursor-pointer font-medium">AI notes</summary>
@@ -156,12 +253,12 @@ export function ReviewForm({ contract: c, initial, reviews = [], onClose, focusF
                 : <ContractActions contract={c} disabled={busy} />}
               <div className="flex gap-2">
                 {!editing && <button disabled={busy} className={button} onClick={() => persist(false)}>Save draft</button>}
-                <button disabled={busy} className={primary} onClick={() => persist(true)}>{duplicate ? "Discard duplicate" : editing ? "Confirm changes" : "Confirm"}</button>
+                <button disabled={busy || rewriting || pendingAmendment || awaitingRewrite} className={primary} onClick={() => persist(true)}>{duplicate ? "Discard duplicate" : editing ? "Confirm changes" : "Confirm"}</button>
               </div>
             </div>
           </div>
         </section>
       </div>
-    </>
+    </div>
   );
 }

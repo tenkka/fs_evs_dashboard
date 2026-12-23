@@ -2,13 +2,14 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { Role } from "@/lib/auth";
 import { trimHistory } from "@/lib/assistant/history";
 import type { ApiMessage } from "@/lib/assistant/types";
+import { CLAUDE_MODEL } from "@/lib/server/claude";
 import { errorResponse, getServerProfile, requireUser } from "@/lib/server/firebaseAuth";
 
 export const runtime = "nodejs";
 // Reports need long tool inputs; the reply streams, so a long round no longer times out mid-request.
 export const maxDuration = 300;
 
-const MODEL = "claude-opus-5-5";
+const MODEL = CLAUDE_MODEL;
 // Keeps a pasted-in snapshot from ballooning the request — the snapshot's own numbers are small,
 // so this is generous headroom, not a real-world ceiling.
 const MAX_CONTEXT_JSON_CHARS = 20_000;

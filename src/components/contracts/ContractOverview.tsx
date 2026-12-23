@@ -4,14 +4,16 @@ import { useState } from "react";
 import Link from "next/link";
 import { useAppDialog } from "@/components/AppDialog";
 import { useAuthedUser } from "@/lib/UserContext";
-import { archiveContract, downloadObject, unarchiveContract } from "@/lib/contracts/contracts";
-import { billsHealthcare, healthcareLabel, historyDiff } from "@/lib/contracts/terms";
+import { archiveContract, unarchiveContract } from "@/lib/contracts/contracts";
+import { versionChangeCount } from "@/lib/contracts/comparison";
+import { billsHealthcare, healthcareLabel } from "@/lib/contracts/terms";
 import { historyLabel, initialHistory } from "@/lib/contracts/healthcare";
-import { effective, timeline } from "@/lib/contracts/versions";
+import { effective, linkedDocuments, timeline } from "@/lib/contracts/versions";
 import { isTracked, statusLabel } from "@/lib/contracts/status";
 import { useContracts } from "@/lib/contracts/contractsStore";
 import type { ContractView } from "@/lib/contracts/list";
-import { ContractViewer, useViewer } from "./ContractViewer";
+import { useViewer } from "./ContractViewer";
+import { LinkedContractViewer } from "./LinkedContractViewer";
 import { ContractActions } from "./ContractActions";
 import { ContractInsights } from "./ContractInsights";
 import { HistoryTab } from "./HistoryTab";
@@ -31,14 +33,16 @@ export function ContractOverview({ contract: c }: { contract: ContractView }) {
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
   const viewer = useViewer(c);
+  const [docPage, setDocPage] = useState(1);
   const { contracts } = useContracts();
   const versions = timeline(contracts ?? [], c);
+  const documents = linkedDocuments(contracts ?? [], c, c.previousVersionId, c.relationship);
   const t = c.confirmedTerms!;
   const archived = c.status === "archived";
   const running = c.status === "queued" || c.status === "processing";
   const hint = running ? "Wait for the AI re-run to finish" : undefined;
   if (editing && !running && !archived) {
-    return <ReviewForm contract={c} initial={t} focusField={editing}
+    return <ReviewForm contract={c} initial={t} focusField={editing} fill
       onClose={() => { setEditing(null); setTab("Overview"); }} />;
   }
   async function perform(action: () => Promise<void>) {
@@ -48,11 +52,12 @@ export function ContractOverview({ contract: c }: { contract: ContractView }) {
   }
   function jump(page: number) {
     viewer.jump(page);
+    setDocPage(page);
     if (viewer.source?.mode !== "url") setTab("Document");
-    window.scrollTo({ top: 0 });
+    document.querySelector("[data-app-scroll]")?.scrollTo({ top: 0 });
   }
   return (
-    <>
+    <div className="min-h-0 flex-1 space-y-4 overflow-y-auto">
       {running && <p role="status" className="rounded-md bg-series-1/10 p-3">AI re-run in progress… Confirmed terms remain in effect.</p>}
       {c.status === "failed" && <p role="alert" className="text-status-critical">AI re-run failed: {c.processingError}</p>}
       {archived && <p>Archived: {c.archivedReason}</p>}
@@ -108,22 +113,15 @@ export function ContractOverview({ contract: c }: { contract: ContractView }) {
                 isTracked(v) ? "Current" : v.archivedReason === "superseded" ? "Superseded" : statusLabel(v)}</p>
               <Link className="break-all text-series-1 hover:underline" href={`/contracts/${v.id}`}>{v.title} · {v.fileName}</Link>
               {before && <details>
-                <summary className="cursor-pointer">Compare terms · {historyDiff(before.confirmedTerms, v.confirmedTerms!).length} fields changed</summary>
+                <summary className="cursor-pointer">Compare terms · {versionChangeCount(before.confirmedTerms, v.confirmedTerms!, v)} fields changed</summary>
                 <TermComparison current={v} previous={before} proposed={v.confirmedTerms!} records={versions}
                   effectiveDate={effective(v)} amendment={v.relationship === "amendment"} changedFields={v.amendmentFields ?? []} />
               </details>}
             </li>;
           })}
         </ol>}
-        {tab === "Document" && <>
-          <div className="mb-3 flex flex-wrap gap-2">
-            <button className={button} disabled={busy} onClick={() => perform(() => downloadObject(c.storagePath, c.fileName))}>Download original</button>
-            {c.kind === "docx" && c.viewerPath && <button className={button} disabled={busy}
-              onClick={() => perform(() => downloadObject(c.viewerPath!, "converted.pdf"))}>Download converted PDF</button>}
-          </div>
-          <ContractViewer viewer={viewer} scanned={c.extraction?.document.scanned} />
-        </>}
+        {tab === "Document" && <LinkedContractViewer documents={documents} currentId={c.id} page={docPage} downloads />}
       </section>
-    </>
+    </div>
   );
 }

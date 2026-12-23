@@ -11,6 +11,8 @@ export type VersionDraft = {
   targetId: string | null;
   effectiveDate: string | null;
   amendmentFields?: (keyof ContractTerms)[];
+  changesApproved?: boolean;
+  summariesRewritten?: boolean;
   manualRate?: boolean;
   manualDate?: string | null;
   manualReason?: string;

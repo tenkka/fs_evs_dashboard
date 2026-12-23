@@ -63,7 +63,10 @@ export async function confirmVersion(
       const old = fresh.find((item) => item.id === next.id)!;
       const edited = next.id === c.id;
       const data = snapshot(next);
-      if (!edited && JSON.stringify(snapshot(old)) === JSON.stringify(data)) continue;
+      const titleSame = title.title === old.title && !!title.titleEdited === !!old.titleEdited;
+      const unchanged = JSON.stringify(snapshot(old)) === JSON.stringify(data);
+      if (!edited && unchanged) continue;
+      if (edited && old.confirmedTerms && titleSame && unchanged) continue;
       tx.update(contractRef(next.id), {
         ...data, updatedAt: now,
         ...(edited ? {
@@ -76,6 +79,7 @@ export async function confirmVersion(
         if ((old[field] ?? null) !== (next[field] ?? null)) changes.push({ field, from: old[field] ?? null, to: next[field] ?? null });
       }
       if (!!old.manualRate !== !!next.manualRate) changes.push({ field: "manualRate", from: String(!!old.manualRate), to: String(!!next.manualRate) });
+      if (edited && !titleSame) changes.push({ field: "title", from: null, to: null });
       const manual = fringeApplies(next.confirmedTerms!) && (next.manualDate || next.manualRate);
       audit(tx, next.id, actor, {
         type: next.status === "archived" && old.status !== "archived" ? "superseded"

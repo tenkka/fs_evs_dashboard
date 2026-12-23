@@ -1,4 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { CLAUDE_TITLE_MODEL } from "@/lib/server/claude";
 import { errorResponse, requireUser } from "@/lib/server/firebaseAuth";
 
 export const runtime = "nodejs";
@@ -32,7 +33,7 @@ export async function POST(request: Request) {
 
   try {
     const res = await new Anthropic().messages.create({
-      model: "claude-haiku-5-5",
+      model: CLAUDE_TITLE_MODEL,
       max_tokens: 30,
       thinking: { type: "disabled" },
       system: TITLE_SYSTEM,

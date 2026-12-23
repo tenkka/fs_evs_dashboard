@@ -7,8 +7,12 @@ import type { ContractView } from "@/lib/contracts/list";
 type Source = Awaited<ReturnType<typeof getViewerSource>>;
 export function useViewer(contract: ContractView, initialPage = 1) {
   const [source, setSource] = useState<Source | null>();
-  const [page, setPage] = useState(initialPage);
   const { id, viewerPath } = contract;
+  const stamp = `${id}:${initialPage}`;
+  const [pageState, setPageState] = useState({ stamp, page: initialPage });
+  if (pageState.stamp !== stamp) setPageState({ stamp, page: initialPage });
+  const page = pageState.stamp === stamp ? pageState.page : initialPage;
+  const setPage = (next: number) => setPageState({ stamp, page: next });
   useEffect(() => {
     if (!viewerPath) return;
     let active = true;

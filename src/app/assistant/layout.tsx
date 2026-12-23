@@ -20,9 +20,8 @@ export default function AssistantLayout({ children }: { children: ReactNode }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   return (
-    // Bounded height: AppShell's column grows with its content, so without h-dvh the message list would
-    // grow the page instead of scrolling inside itself.
-    <div className="flex h-dvh min-h-0 flex-col overflow-hidden">
+    // Bounded height so the message list scrolls inside the assistant pane.
+    <div className="flex h-full min-h-0 flex-col overflow-hidden">
       {canSeeFinancials && <DashboardContextLoader onChange={setData} />}
       <AssistantRunProvider context={canSeeFinancials ? data : undefined}>
         <ChatDrawerProvider value={{ open: drawerOpen, setOpen: setDrawerOpen }}>

@@ -140,9 +140,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="flex min-h-screen flex-1">
+    <div className="flex h-dvh w-full min-h-0 overflow-hidden">
       <Sidebar />
-      <div className="flex min-h-screen flex-1 flex-col">{children}</div>
+      <div data-app-scroll className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">{children}</div>
       <AssistantFab />
     </div>
   );

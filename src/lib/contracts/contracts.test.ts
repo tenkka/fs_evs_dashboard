@@ -14,10 +14,12 @@ import type { ContractReportDoc } from "./types";
 import { compareContracts, contractView, matches, needsAttention, summaryCards } from "./list";
 import { canTransition, isTracked, ownsLease, runnable } from "./status";
 import { billsHealthcare, confirmIssues, extractedDraft, healthcareLabel, relevantFields, termHeadline, termsDraftZod, toTerms, type ContractTerms } from "./terms";
-import { initialVersion, matchClients, planVersions, resolveVersions, VersionError } from "./versions";
+import { suggestedEffectiveDate } from "./effectiveDate";
+import { agreementChain, documentKind, initialVersion, linkedDocuments, matchClients, planVersions, resolveVersions, reviewedTerms, VersionError } from "./versions";
 import type { ContractRecord } from "./transactions";
 import { rateHistory } from "./healthcare";
-import { clausePages } from "./clauseEvidence";
+import { clausePages, evidence } from "./clauseEvidence";
+import { AMENDED_SUMMARY_PROMPT, EXTRACTION_SYSTEM_PROMPT } from "./prompt";
 
 function terms(overrides: Partial<ContractTerms> = {}): ContractTerms {
   const empty = Object.fromEntries(termsDraftZod.keyof().options.map((key) => [key, null]));
@@ -223,6 +225,10 @@ test("alert evidence follows inherited clauses and excludes unsupported page lin
   assert.deepEqual(clausePages({ ...prior, status: "needs_review" }, records, ["endDate"]), []);
   assert.deepEqual(clausePages({ ...prior, confirmedTerms: terms({ endDate: "2029-01-01" }) }, records, ["endDate"]), []);
   assert.deepEqual(clausePages(amendment, new Map(), ["endDate"]), []);
+  x.attentionNotes = ["Section numbering is duplicated or inconsistent."];
+  const noted = { ...prior, extraction: x };
+  assert.equal(evidence(noted, "endDate", noted.confirmedTerms!).issue, "");
+  assert.equal(clausePages(noted, new Map([[noted.id, noted]]), ["endDate"])[0].page, 4);
 });
 
 test("invalid sources become missing without mutating input", () => {
@@ -271,7 +277,7 @@ test("sanitize maps CPI floor to cpi_with_minimum and does not copy termination 
   floorFromCap.escalation.summary = "Fees increase by the greater of 3% or CPI each year.";
   assert.equal(sanitizeExtraction(floorFromCap).escalation.type.value, "cpi_with_minimum");
 
-  // LBCC-style ceiling: "more than … whichever is greater" must stay capped.
+  // LBCC-style "more than 3% or CPI, whichever is greater" is a floor, not a hard 3% cap.
   const ceiling = ContractExtractionSchema.parse(example(CONTRACT_OUTPUT_FORMAT.schema));
   ceiling.document.pageCount = 2;
   Object.assign(ceiling.escalation.type, {
@@ -281,8 +287,18 @@ test("sanitize maps CPI floor to cpi_with_minimum and does not copy termination 
   Object.assign(ceiling.escalation.capPct, { found: true, value: 3, page: 1, quote: "3%" });
   ceiling.escalation.summary = "ISSI will not propose an annual increase of more than 3% or CPI, whichever is greater.";
   const kept = sanitizeExtraction(ceiling);
-  assert.equal(kept.escalation.type.value, "annual_capped");
-  assert.ok(!kept.attentionNotes.some((note) => /reclassified from capped/i.test(note)));
+  assert.equal(kept.escalation.type.value, "cpi_with_minimum");
+  assert.equal(kept.escalation.capPct.value, 3);
+  assert.ok(kept.attentionNotes.some((note) => /reclassified from capped/i.test(note)));
+
+  const hardCap = ContractExtractionSchema.parse(example(CONTRACT_OUTPUT_FORMAT.schema));
+  hardCap.document.pageCount = 2;
+  Object.assign(hardCap.escalation.type, {
+    found: true, value: "annual_capped", page: 1, confidence: "high", quote: "shall not exceed 3% per year",
+  });
+  Object.assign(hardCap.escalation.capPct, { found: true, value: 3, page: 1, quote: "3%" });
+  hardCap.escalation.summary = "Annual increases shall not exceed 3%.";
+  assert.equal(sanitizeExtraction(hardCap).escalation.type.value, "annual_capped");
 
   const zeroCap = ContractExtractionSchema.parse(example(CONTRACT_OUTPUT_FORMAT.schema));
   zeroCap.document.pageCount = 2;
@@ -321,13 +337,18 @@ test("sanitize maps CPI floor to cpi_with_minimum and does not copy termination 
   const optionWindow = ContractExtractionSchema.parse(example(CONTRACT_OUTPUT_FORMAT.schema));
   optionWindow.document.pageCount = 2;
   Object.assign(optionWindow.renewal.nonRenewalNoticeDays, {
-    found: true, value: 30, page: 1, quote: "written notice not less than 30 days before expiration to exercise the option",
+    found: true, value: 30, page: 1, quote: "written notice not more than 90 days and not less than 30 days before expiration to exercise the option",
   });
   Object.assign(optionWindow.termination.withoutCauseNoticeDays, {
     found: true, value: 90, page: 1, quote: "90 days without cause",
   });
-  assert.equal(sanitizeExtraction(optionWindow).renewal.nonRenewalNoticeDays.found, true);
-  assert.equal(sanitizeExtraction(optionWindow).renewal.nonRenewalNoticeDays.value, 30);
+  const windowed = sanitizeExtraction(optionWindow);
+  assert.equal(windowed.renewal.nonRenewalNoticeDays.found, true);
+  assert.equal(windowed.renewal.nonRenewalNoticeDays.value, 30);
+  assert.equal(windowed.renewal.nonRenewalNoticeMaxDays.found, true);
+  assert.equal(windowed.renewal.nonRenewalNoticeMaxDays.value, 90);
+  const unsanitizedWindow = ContractExtractionSchema.parse(optionWindow);
+  assert.equal(toTerms(unsanitizedWindow).nonRenewalNoticeMaxDays, 90);
 
   // Client-only signature → partly_signed.
   const partial = ContractExtractionSchema.parse(example(CONTRACT_OUTPUT_FORMAT.schema));
@@ -335,6 +356,36 @@ test("sanitize maps CPI floor to cpi_with_minimum and does not copy termination 
   partial.document.executionStatus = "unsigned";
   Object.assign(partial.dates.signedDate, { found: true, value: "2024-05-09", page: 12, quote: "Client 5/9/24" });
   assert.equal(sanitizeExtraction(partial).document.executionStatus, "partly_signed");
+
+  const wordWindow = ContractExtractionSchema.parse(example(CONTRACT_OUTPUT_FORMAT.schema));
+  wordWindow.document.pageCount = 2;
+  Object.assign(wordWindow.renewal.nonRenewalNoticeDays, {
+    found: true, value: 30, page: 1,
+    quote: "written notice not more than ninety days and not less than thirty days prior to expiration",
+  });
+  const words = sanitizeExtraction(wordWindow);
+  assert.equal(words.renewal.nonRenewalNoticeDays.value, 30);
+  assert.equal(words.renewal.nonRenewalNoticeMaxDays.value, 90);
+
+  const lateStart = ContractExtractionSchema.parse(example(CONTRACT_OUTPUT_FORMAT.schema));
+  lateStart.document.pageCount = 2;
+  Object.assign(lateStart.dates.startDate, {
+    found: true, value: "2024-06-01", page: 1, confidence: "high",
+    quote: "The term shall commence on or before June 1, 2024",
+  });
+  lateStart.summary = "Services begin 2024-06-01 and end 2029-05-31.";
+  const start = sanitizeExtraction(lateStart);
+  assert.equal(start.dates.startDate.confidence, "medium");
+  assert.match(start.summary, /on or before 2024-06-01/);
+  assert.ok(start.attentionNotes.some((note) => /on or before/i.test(note)));
+
+  const invented = ContractExtractionSchema.parse(example(CONTRACT_OUTPUT_FORMAT.schema));
+  invented.document.pageCount = 2;
+  invented.attentionNotes = ["Amendment raises the not-to-exceed amount from $600,000 to $1,600,000."];
+  invented.revenue.summary = "Amendment increases the contract amount by $1,000,000 to a new total of $1,600,000.";
+  const rewrittenNote = sanitizeExtraction(invented);
+  assert.match(rewrittenNote.attentionNotes.join(" "), /prior contract amount is not stated/i);
+  assert.doesNotMatch(rewrittenNote.attentionNotes.join(" "), /from \$600,000/);
 });
 
 test("confirmation distinguishes missing, zero and irrelevant fees", () => {
@@ -364,6 +415,12 @@ test("confirmation distinguishes missing, zero and irrelevant fees", () => {
     renewalType: "automatic", renewalTermMonths: 12, nonRenewalNoticeDays: null,
   }));
   assert.ok(notice.warnings.some((w) => /Non-renewal notice/i.test(w)));
+  assert.equal(relevantFields(terms({
+    renewalType: "option_to_renew", nonRenewalNoticeDays: 30, nonRenewalNoticeMaxDays: 90,
+  })).has("nonRenewalNoticeMaxDays"), true);
+  assert.equal(relevantFields(terms({
+    renewalType: "option_to_renew", nonRenewalNoticeDays: 30,
+  })).has("nonRenewalNoticeMaxDays"), false);
 });
 
 test("itemized fringe-only pass-through confirms with a warning and exports billed fringe, not a fee", () => {
@@ -465,7 +522,9 @@ test("healthcare age enters the legacy report on the third anniversary, includin
 test("confirmed re-runs stay tracked; release requires a lease; storage paths are scoped", () => {
   assert.ok(isTracked({ status: "failed", confirmedTerms: terms() }));
   assert.ok(!isTracked({ status: "archived", confirmedTerms: terms() }));
+  assert.ok(!isTracked({ status: "needs_review", confirmedTerms: terms(), supersededById: "later" }));
   assert.ok(!canTransition("processing", "queued"));
+  assert.ok(canTransition("archived", "queued", { hasConfirmedTerms: true }));
   assert.ok(canTransition("processing", "queued", { holdsLease: true }));
   assert.ok(!canTransition("failed", "active"));
   assert.ok(canTransition("failed", "active", { hasConfirmedTerms: true }));
@@ -539,6 +598,7 @@ test("setting renewal to none ignores retained notice days without losing the ex
     assert.match(pdf.html, /2026-12-31.*Due/);
     assert.doesNotMatch(pdf.html, /2026-10-02/);
     assert.equal(exportedRow(record, "register")["Notice days"], null);
+  assert.equal(exportedRow(record, "register")["Notice max days"], null);
     assert.equal(exportedRow(record, "register")["Termination notice days"], 45);
     assert.equal(contractView(record, "2027-01-01").alertState, "expired");
   }
@@ -597,7 +657,7 @@ test("Revenue Summary withholds stale UKG amounts until recalculated, keeping in
   const c: ContractRecord = { ...exampleDocument(), id: "ukg", status: "active", terms: t, confirmedTerms: t,
     revenueEstimate: estimateRevenue(t, months, 2, new Date()) };
   const fee = "Management fee per year from wages";
-  const fringe = "Fringe billed/year (includes unstated ISSI margin)";
+  const fringe = "Fringe billed/year";
   assert.equal(exportedRow(c, "revenue")[fee], 24000);
   assert.equal(exportedRow(c, "segments")["Annual fees from wages (current estimates)"], 24000);
   const revised = { ...t, managementFeePct: 25 };
@@ -651,6 +711,10 @@ test("alert explanations follow the same calendar, deadline precedence and confi
   const anniversary = explain(today, { renewalType: "evergreen", startDate: "2020-02-01", endDate: null, nonRenewalNoticeDays: null });
   assert.match(anniversary.alertInsight!.reason, /2027-02-01 anniversary/);
   assert.ok(anniversary.alertInsight!.fields.includes("startDate"));
+  const option = explain("2026-12-29", { renewalType: "option_to_renew", nonRenewalNoticeDays: 30, nonRenewalNoticeMaxDays: 90 });
+  assert.match(option.alertInsight!.reason, /renewal option may be exercised with 30–90 days' notice/);
+  assert.match(option.alertInsight!.reason, /latest exercise date is 2027-05-31/);
+  assert.doesNotMatch(option.alertInsight!.reason, /Notice must be given/);
 });
 
 test("multiple independent legacy reasons use confirmed evidence, not draft values or scheduled versions", () => {
@@ -735,11 +799,104 @@ test("amendment inherits all unselected clauses, including rates and coverage da
   const old = hospital("old", "2020-01-01", 4.5);
   const incoming = hospital("new", renewal.effectiveDate, 6.5, false);
   const draft = terms({ startDate: null, endDate: null, clientName: null, managementFeeFlat: 2000 });
-  const [, active] = planVersions([old], incoming, draft, {
+  assert.throws(() => planVersions([old], incoming, draft, {
     ...renewal, relationship: "amendment", amendmentFields: ["managementFeeFlat"],
+  }, today), /change list/);
+  const [, active] = planVersions([old], incoming, draft, {
+    ...renewal, relationship: "amendment", amendmentFields: ["managementFeeFlat"], changesApproved: true,
   }, today);
-  assert.deepEqual(active.confirmedTerms, { ...old.confirmedTerms, managementFeeFlat: 2000 });
+  assert.equal(active.confirmedTerms?.managementFeeFlat, 2000);
+  assert.equal(active.confirmedTerms?.fringeHealthcare?.value, 4.5);
+  assert.equal(active.confirmedTerms?.startDate, "2020-01-01");
+  assert.equal(active.confirmedTerms?.clientName, "ABC Hospital");
+  assert.match(active.confirmedTerms?.revenueSummary ?? "", /Flat management fee changed from/);
   assert.equal(active.healthcareHistory?.baseline, "2020-01-01");
+});
+
+test("amendment review prefers the extracted effective date and rewritten current summaries", () => {
+  const compact = example(COMPACT_OUTPUT_FORMAT.schema) as Record<string, unknown>;
+  const expanded = parseCompactExtraction(structuredClone(compact));
+  assert.equal(expanded.dates.effectiveDate.found, false);
+  const stored = ContractExtractionSchema.parse({
+    ...expanded,
+    dates: { signedDate: expanded.dates.signedDate, startDate: expanded.dates.startDate,
+      endDate: expanded.dates.endDate, initialTermMonths: expanded.dates.initialTermMonths },
+    renewal: { type: expanded.renewal.type, renewalTermMonths: expanded.renewal.renewalTermMonths,
+      nonRenewalNoticeDays: expanded.renewal.nonRenewalNoticeDays },
+  });
+  assert.equal(stored.dates.effectiveDate.found, false);
+  assert.equal(stored.renewal.nonRenewalNoticeMaxDays.found, false);
+  assert.equal(termsDraftZod.parse({ ...terms(), nonRenewalNoticeMaxDays: undefined }).nonRenewalNoticeMaxDays, null);
+  Object.assign(expanded.document, { documentType: "amendment" });
+  Object.assign(expanded.dates.signedDate, { found: true, value: "2025-01-23" });
+  Object.assign(expanded.dates.effectiveDate, { found: true, value: "2025-01-10", page: 1, quote: "made and entered into this 10th day of January, 2025" });
+  const amendmentTerms = toTerms(expanded);
+  assert.equal(suggestedEffectiveDate(expanded, amendmentTerms, "amendment"), "2025-01-10");
+  assert.equal(suggestedEffectiveDate({ ...expanded, dates: { ...expanded.dates, effectiveDate: stored.dates.effectiveDate } },
+    { ...amendmentTerms, signedDate: "2025-01-23", startDate: "2024-06-01" }, "amendment"), "2025-01-23");
+  const noted = {
+    ...expanded,
+    dates: { ...expanded.dates, effectiveDate: stored.dates.effectiveDate },
+    attentionNotes: ["Effective date taken from 'made and entered into this 10th day of January, 2025'; signatures are dated Jan 13, 2025 (ISSI) and Jan 23, 2025 (LBCC)."],
+  };
+  assert.equal(suggestedEffectiveDate(noted, { ...amendmentTerms, signedDate: "2025-01-23", startDate: "2024-06-01" }, "amendment"), "2025-01-10");
+  assert.equal(sanitizeExtraction(noted).dates.effectiveDate.value, "2025-01-10");
+  assert.equal(suggestedEffectiveDate(null, { documentType: "master_agreement", startDate: "2024-06-01", signedDate: "2024-05-28" }, "independent"), "2024-06-01");
+  const prior = hospital("old", "2020-01-01", 4.5);
+  const rewritten = reviewedTerms(prior, {
+    ...amendmentTerms, summary: "Current agreement as amended.", revenueSummary: "Fee unchanged. Cap is $1,600,000.",
+    escalationSummary: prior.confirmedTerms!.escalationSummary, terminationSummary: prior.confirmedTerms!.terminationSummary,
+  }, { relationship: "amendment", targetId: "old", effectiveDate: "2025-01-10", amendmentFields: ["revenueSummary"], changesApproved: true, summariesRewritten: true });
+  assert.equal(rewritten.terms.summary, "Current agreement as amended.");
+  assert.equal(rewritten.terms.revenueSummary, "Fee unchanged. Cap is $1,600,000.");
+  assert.equal(rewritten.terms.managementFeeFlat, prior.confirmedTerms?.managementFeeFlat);
+});
+
+test("confirming, editing and later recalculating keep rewritten current-state summaries", () => {
+  const originalTerms = terms({
+    clientName: "ABC Hospital", startDate: "2020-01-01", endDate: "2030-01-01", facilityId: "main",
+    fringeHealthcare: { basis: "pct_of_wages", value: 4.5 }, escalationPresent: false,
+    summary: "Original food service agreement through 2030.",
+    revenueSummary: "Management fee $1,000.00 per year.",
+    escalationSummary: "No escalation.",
+    terminationSummary: "90 days without cause.",
+  });
+  const old = { ...hospital("old", "2020-01-01", 4.5), terms: originalTerms, confirmedTerms: originalTerms };
+  const incoming = hospital("new", "2025-01-10", 4.5, false);
+  const rewritten = {
+    ...originalTerms, documentType: "amendment" as const, signedDate: "2025-01-23",
+    summary: "Current agreement as amended. Cap is $1,600,000.",
+    revenueSummary: "Management fee $1,000.00 per year. Cap is $1,600,000.",
+    escalationSummary: "No escalation.",
+    terminationSummary: "90 days without cause.",
+  };
+  const review = {
+    relationship: "amendment" as const, targetId: "old", effectiveDate: "2027-01-10",
+    amendmentFields: ["revenueSummary" as const], changesApproved: true, summariesRewritten: true,
+  };
+  const chain = planVersions([old], incoming, rewritten, review, today);
+  const amendment = chain[1];
+  assert.equal(amendment.status, "scheduled");
+  assert.equal(amendment.confirmedTerms?.summary, rewritten.summary);
+  assert.equal(amendment.confirmedTerms?.revenueSummary, rewritten.revenueSummary);
+  assert.equal(amendment.confirmedTerms?.signedDate, "2025-01-23");
+  assert.doesNotMatch(amendment.confirmedTerms?.summary ?? "", /Original food service agreement/);
+  assert.equal(initialVersion(amendment, amendment.confirmedTerms!).summariesRewritten, true);
+  assert.equal(initialVersion({ ...amendment, status: "needs_review" }, rewritten).summariesRewritten, false);
+  const edited = planVersions(chain, amendment, { ...amendment.confirmedTerms!, paymentTermsDays: 30 },
+    initialVersion(amendment, amendment.confirmedTerms!), today);
+  assert.equal(edited[1].confirmedTerms?.summary, rewritten.summary);
+  assert.equal(edited[1].confirmedTerms?.revenueSummary, rewritten.revenueSummary);
+  assert.doesNotMatch(edited[1].confirmedTerms?.revenueSummary ?? "", /Management fee \$1,000\.00 per year\.\n\n/);
+  const recalculated = planVersions(chain, chain[0], { ...originalTerms, paymentTermsDays: 30 },
+    initialVersion(chain[0], originalTerms), today);
+  assert.equal(recalculated[1].confirmedTerms?.summary, rewritten.summary);
+  assert.equal(recalculated[1].confirmedTerms?.revenueSummary, rewritten.revenueSummary);
+  const supersededReview = resolveVersions([
+    { ...chain[0], status: "needs_review" }, chain[1],
+  ], today);
+  assert.equal(supersededReview.find((c) => c.id === "old")?.status, "needs_review");
+  assert.ok(!isTracked(supersededReview.find((c) => c.id === "old")!));
 });
 
 test("scheduled changes activate on the effective day; stale or incomplete links cannot fork", () => {
@@ -783,6 +940,43 @@ test("manual corrections survive edits, can be cleared and do not mask a later v
   const [, current] = planVersions([edited], incoming, incoming.terms!, renewal, today);
   assert.equal(current.healthcareHistory?.lastIncrease, renewal.effectiveDate);
   assert.equal(rateHistory(edited, incoming.terms!, renewal.effectiveDate, "2024-02-01").lastIncrease, renewal.effectiveDate);
+});
+
+test("linked documents include every review relationship for the PDF switcher", () => {
+  const original = hospital("original", "2024-06-01", 4.5);
+  original.agreementId = "lbcc";
+  original.relationship = "independent";
+  original.fileName = "original.pdf";
+  const renewal = hospital("renewal", "2029-06-01", 4.5);
+  renewal.agreementId = "lbcc";
+  renewal.relationship = "renewal";
+  renewal.previousVersionId = original.id;
+  const amendment = hospital("amendment", "2025-01-10", 4.5);
+  amendment.agreementId = "lbcc";
+  amendment.relationship = "amendment";
+  amendment.previousVersionId = original.id;
+  const replacement = hospital("replacement", "2026-01-01", 4.5);
+  replacement.agreementId = "lbcc";
+  replacement.relationship = "replacement";
+  replacement.previousVersionId = amendment.id;
+  const draft = { ...exampleDocument(), id: "draft", fileName: "draft.pdf", terms: terms(), confirmedTerms: null };
+  assert.deepEqual(
+    linkedDocuments([original, renewal, amendment, replacement], replacement).map((item) => item.id),
+    ["original", "amendment", "replacement", "renewal"],
+  );
+  for (const relationship of ["renewal", "amendment", "replacement", "duplicate", "independent"] as const) {
+    assert.deepEqual(
+      linkedDocuments([original, draft], draft, original.id, relationship).map((item) => item.id),
+      ["original", "draft"],
+    );
+  }
+  assert.equal(documentKind(original), "Original agreement");
+  assert.equal(documentKind(renewal), "Renewal");
+  assert.equal(documentKind(amendment), "Amendment");
+  assert.equal(documentKind(replacement), "Replacement agreement");
+  assert.deepEqual(agreementChain([original, renewal, amendment, replacement, draft], amendment).map((item) => item.id).sort(),
+    ["amendment", "original", "renewal", "replacement"]);
+  assert.deepEqual(agreementChain([original, draft], draft).map((item) => item.id), ["draft"]);
 });
 
 test("version metadata round-trips through the Firestore parser and links are immutable during editing", () => {
@@ -889,4 +1083,11 @@ test("all exports use only tracked confirmed data, with fractional percentages a
       }
     }
   }
+});
+
+test("extraction and amendment prompts keep for-cause notice periods and approved spending caps", () => {
+  assert.match(EXTRACTION_SYSTEM_PROMPT, /for-cause notice period and\s+cure period/);
+  assert.match(EXTRACTION_SYSTEM_PROMPT, /monthly\s+training-cost cap/);
+  assert.match(AMENDED_SUMMARY_PROMPT, /inherited for-cause notice periods and cure periods/);
+  assert.match(AMENDED_SUMMARY_PROMPT, /monthly training-cost cap/);
 });

@@ -37,8 +37,21 @@ export function explainAlert(
   const fields: Insight["fields"] = [kind === "anniversary" ? "startDate" : "endDate", "renewalType"];
   if (kind === "renewal" || dates.rolling) fields.push("renewalTermMonths");
   if (noticeDeadline) fields.push("nonRenewalNoticeDays");
-  const notice = noticeDeadline ? ` The ${t.nonRenewalNoticeDays}-day notice deadline is ${noticeDeadline}.` : "";
-  const window = `${ALERT_MONTHS}-month review window`;
+  if (noticeDeadline && t.nonRenewalNoticeMaxDays && t.nonRenewalNoticeDays && t.nonRenewalNoticeMaxDays > t.nonRenewalNoticeDays) {
+    fields.push("nonRenewalNoticeMaxDays");
+  }
+  const option = t.renewalType === "option_to_renew";
+  const window = t.nonRenewalNoticeMaxDays && t.nonRenewalNoticeDays && t.nonRenewalNoticeMaxDays > t.nonRenewalNoticeDays;
+  const notice = noticeDeadline
+    ? option
+      ? window
+        ? ` The renewal option may be exercised with ${t.nonRenewalNoticeDays}–${t.nonRenewalNoticeMaxDays} days' notice before ${date}. The latest exercise date is ${noticeDeadline}.`
+        : ` The renewal option must be exercised by ${noticeDeadline}.`
+      : window
+        ? ` Notice must be given ${t.nonRenewalNoticeDays}–${t.nonRenewalNoticeMaxDays} days before ${date}. The ${t.nonRenewalNoticeDays}-day notice deadline is ${noticeDeadline}.`
+        : ` The ${t.nonRenewalNoticeDays}-day notice deadline is ${noticeDeadline}.`
+    : "";
+  const reviewWindow = `${ALERT_MONTHS}-month review window`;
   const milestone = milestoneNote(urgency, daysLeft);
   const alertKind = "legacy" as const; // unused for alerts; shape shared
   switch (state) {
@@ -46,18 +59,22 @@ export function explainAlert(
       return { kind: alertKind, fields, reason: `The end date was ${date}. No automatic renewal is recorded.`,
         action: "Check for a renewal or replacement before archiving this agreement." };
     case "overdue":
-      return { kind: alertKind, fields, reason: `The ${t.nonRenewalNoticeDays}-day notice deadline passed on ${noticeDeadline} for the ${date} ${event}.`,
-        action: "Check whether notice was sent and review the available options with the client." };
+      return { kind: alertKind, fields, reason: option
+        ? `The latest date to exercise the renewal option passed on ${noticeDeadline} for the ${date} ${event}.`
+        : `The ${t.nonRenewalNoticeDays}-day notice deadline passed on ${noticeDeadline} for the ${date} ${event}.`,
+        action: option
+          ? "Check whether the renewal option was exercised and review the available options with the client."
+          : "Check whether notice was sent and review the available options with the client." };
     case "due":
-      return { kind: alertKind, fields, reason: `The ${window} for the ${date} ${event} opened on ${alertDate}.${notice}${milestone}`,
+      return { kind: alertKind, fields, reason: `The ${reviewWindow} for the ${date} ${event} opened on ${alertDate}.${notice}${milestone}`,
         action: urgency === "critical"
           ? "Act now — changes typically need about a month of lead time."
           : "Review pricing and start the client conversation now." };
     case "upcoming":
-      return { kind: alertKind, fields, reason: `The ${event} is on ${date}. The ${window} opens on ${alertDate}.${notice}${milestone}`,
+      return { kind: alertKind, fields, reason: `The ${event} is on ${date}. The ${reviewWindow} opens on ${alertDate}.${notice}${milestone}`,
         action: `Plan the review before ${noticeDeadline && noticeDeadline < alertDate! ? noticeDeadline : alertDate}.` };
     case "rolling":
-      return { kind: alertKind, fields, reason: `The contract renews ${interval}, more often than the ${window}. Next ${event}: ${date}.${notice}${milestone}`,
+      return { kind: alertKind, fields, reason: `The contract renews ${interval}, more often than the ${reviewWindow}. Next ${event}: ${date}.${notice}${milestone}`,
         action: "Track this agreement in the renewals report." };
     case "unknown":
       return { kind: alertKind, fields: [], reason: "The confirmed terms do not establish an end date or a calculable renewal date.",
