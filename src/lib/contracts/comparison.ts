@@ -1,7 +1,11 @@
-import { fringeLabel, type ContractTerms } from "./terms";
+import { termSources, type ContractExtraction } from "./extractionSchema";
+import { fringeLabel, historyDiff, type ContractTerms } from "./terms";
 
 type Field = keyof ContractTerms;
 type Clause = Exclude<Field, "documentType" | "executionStatus" | "summary" | "lastHealthcareIncreaseDate">;
+type SummaryField = "revenueSummary" | "escalationSummary" | "terminationSummary";
+export const reviewSummaryFields = ["summary", "revenueSummary", "escalationSummary", "terminationSummary"] as const;
+export type ReviewSummaryField = typeof reviewSummaryFields[number];
 
 // The amendment picker and the snapshot use the same list, including fields
 // that the raw amendment's revenue model might hide in the editor.
@@ -35,7 +39,8 @@ const labels = {
   initialTermMonths: "Initial term",
   renewalType: "Renewal type",
   renewalTermMonths: "Renewal term",
-  nonRenewalNoticeDays: "Non-renewal notice",
+  nonRenewalNoticeDays: "Notice days (minimum)",
+  nonRenewalNoticeMaxDays: "Notice days (maximum)",
   forCauseAllowed: "Termination for cause",
   forCauseCureDays: "Cure period",
   withoutCauseAllowed: "Termination without cause",
@@ -52,6 +57,9 @@ export function consolidateTerms(previous: ContractTerms, proposed: ContractTerm
     result[field] = previous[field];
   }
   for (const field of clauses) {
+    // Signature dates belong to this file. Inheriting the prior version's date
+    // overwrites a correctly extracted amendment signature date.
+    if (field === "signedDate") continue;
     if (!changedFields.includes(field)) inherit(field);
   }
   return result;
@@ -171,4 +179,186 @@ export function compareTerms(previous: ContractTerms, proposed: ContractTerms): 
     change: difference(previous, proposed, field),
     missingBefore: missing(previous[field]), missingAfter: missing(proposed[field]),
   }));
+}
+
+const summaryFields = ["revenueSummary", "escalationSummary", "terminationSummary"] as const;
+const revenueFields = new Set<Clause>([
+  "revenueModel", "managementFeeFlat", "managementFeeFlatPeriod", "managementFeePct",
+  "fringeHealthcare", "fringePct", "fringeIncludes", "fringeWageTax", "fringeWorkersComp",
+  "wagesPassedThrough", "paymentTermsDays", "revenueSummary",
+]);
+const escalationFields = new Set<Clause>([
+  "escalationPresent", "escalationType", "escalationCapPct", "escalationAppliesTo", "escalationSummary",
+]);
+const terminationFields = new Set<Clause>([
+  "forCauseAllowed", "forCauseCureDays", "withoutCauseAllowed", "withoutCauseNoticeDays", "terminationSummary",
+]);
+// Amendment signature dates and facility links belong to this file or review, not a silent rewrite of the deal.
+const ignoredDetect = new Set<Clause>(["signedDate", "facilityId"]);
+
+function sameValue(left: ContractTerms[Field], right: ContractTerms[Field]) {
+  if (Array.isArray(left) && Array.isArray(right)) return [...left].sort().join() === [...right].sort().join();
+  if (left && right && typeof left === "object" && typeof right === "object") return JSON.stringify(left) === JSON.stringify(right);
+  return left === right;
+}
+
+function isSummary(field: Clause): field is SummaryField {
+  return summaryFields.includes(field as SummaryField);
+}
+
+export function mergeSummary(previous: string, amendment: string) {
+  const oldText = previous.trim();
+  const next = amendment.trim();
+  if (!next) return oldText;
+  if (!oldText) return next;
+  if (oldText.includes(next)) return oldText;
+  if (next.includes(oldText)) return next;
+  return `${oldText}\n\n${next}`;
+}
+
+function lastAmount(text: string, pattern: RegExp) {
+  let last: number | null = null;
+  for (const match of text.matchAll(pattern)) {
+    const value = Number(match[1].replaceAll(",", ""));
+    if (Number.isFinite(value)) last = value;
+  }
+  return last;
+}
+
+function nteAmount(text: string) {
+  let last: number | null = null;
+  for (const match of text.matchAll(/not[-\s]+to[-\s]+exceed[^.]{0,140}/gi)) {
+    const dollars = [...match[0].matchAll(/\$\s*([\d,]+(?:\.\d{1,2})?)/g)];
+    const value = dollars.length ? Number(dollars.at(-1)![1].replaceAll(",", "")) : NaN;
+    if (Number.isFinite(value)) last = value;
+  }
+  return last;
+}
+
+export function statedContractAmount(text: string) {
+  return nteAmount(text)
+    ?? lastAmount(text, /(?:new total|total contract(?: amount)?|n\.?\s*t\.?\s*e\.?)\D{0,30}\$\s*([\d,]+(?:\.\d{1,2})?)/gi)
+    ?? lastAmount(text, /contract amount\D{0,30}\$\s*([\d,]+(?:\.\d{1,2})?)/gi);
+}
+
+function amendmentFound(extraction: ContractExtraction | null | undefined, field: Clause, proposed: ContractTerms) {
+  if (ignoredDetect.has(field)) return false;
+  if (isSummary(field)) return !!String(proposed[field] ?? "").trim();
+  if (!extraction) return !missing(proposed[field]);
+  const source = termSources(extraction)[field as keyof ReturnType<typeof termSources>];
+  return !!source?.found;
+}
+
+/** Fields the amendment actually states and that differ from the previous confirmed agreement. */
+export function detectAmendmentChanges(
+  previous: ContractTerms, proposed: ContractTerms, extraction?: ContractExtraction | null,
+): Clause[] {
+  return clauses.filter((field) => {
+    if (!amendmentFound(extraction, field, proposed)) return false;
+    if (isSummary(field)) return String(proposed[field]).trim() !== String(previous[field] ?? "").trim();
+    return !sameValue(previous[field], proposed[field]);
+  });
+}
+
+/** Keep AI-detected changes unless the reviewer already edited the list, then add human corrections. */
+export function amendmentFieldsAfterEdit(current: Field[], detected: Field[], changed: Field[]): Field[] {
+  return [...new Set([...(current.length ? current : detected), ...changed])];
+}
+
+function changeNotes(previous: ContractTerms, applied: ContractTerms, fields: Clause[], group: Set<Clause>) {
+  const rows = compareTerms(previous, applied).filter((row) =>
+    fields.includes(row.field) && group.has(row.field) && !isSummary(row.field) && row.change !== "Unchanged");
+  if (!rows.length) return "";
+  return `Amendment update: ${rows.map((row) => `${row.label} changed from ${row.before} to ${row.after}`).join("; ")}.`;
+}
+
+function withNote(summary: string, note: string) {
+  if (!note || summary.includes(note)) return summary;
+  return summary ? `${summary}\n\n${note}` : note;
+}
+
+/** Inherit every unstated clause, then apply approved changes and refresh the matching summaries. */
+export function applyAmendment(previous: ContractTerms, proposed: ContractTerms, changedFields: Field[]): ContractTerms {
+  const selected = clauses.filter((field) => changedFields.includes(field));
+  const result = consolidateTerms(previous, proposed, selected);
+  const revenueChanged = selected.some((field) => revenueFields.has(field));
+  const escalationChanged = selected.some((field) => escalationFields.has(field));
+  const terminationChanged = selected.some((field) => terminationFields.has(field));
+  result.revenueSummary = revenueChanged || selected.includes("revenueSummary")
+    ? mergeSummary(previous.revenueSummary, selected.includes("revenueSummary") ? proposed.revenueSummary : "")
+    : previous.revenueSummary;
+  result.escalationSummary = escalationChanged || selected.includes("escalationSummary")
+    ? mergeSummary(previous.escalationSummary, selected.includes("escalationSummary") ? proposed.escalationSummary : "")
+    : previous.escalationSummary;
+  result.terminationSummary = terminationChanged || selected.includes("terminationSummary")
+    ? mergeSummary(previous.terminationSummary, selected.includes("terminationSummary") ? proposed.terminationSummary : "")
+    : previous.terminationSummary;
+  result.revenueSummary = withNote(result.revenueSummary, changeNotes(previous, result, selected, revenueFields));
+  result.escalationSummary = withNote(result.escalationSummary, changeNotes(previous, result, selected, escalationFields));
+  result.terminationSummary = withNote(result.terminationSummary, changeNotes(previous, result, selected, terminationFields));
+  const other = new Set(selected.filter((field) =>
+    !revenueFields.has(field) && !escalationFields.has(field) && !terminationFields.has(field)));
+  result.summary = selected.length ? mergeSummary(previous.summary, proposed.summary) : previous.summary;
+  result.summary = withNote(result.summary, changeNotes(previous, result, selected, other));
+  return result;
+}
+
+export function appliedAmendmentFields(previous: ContractTerms, proposed: ContractTerms, selected: Field[]): Field[] {
+  const applied = applyAmendment(previous, proposed, selected);
+  const extra = clauses.filter((field) => isSummary(field) && previous[field] !== applied[field]);
+  return [...new Set([...selected.filter((field) => clauses.includes(field as Clause)), ...extra])];
+}
+
+export function amendmentAmountChange(previous: ContractTerms, proposed: ContractTerms) {
+  const before = statedContractAmount(`${previous.revenueSummary}\n${previous.summary}`);
+  const after = statedContractAmount(`${proposed.revenueSummary}\n${proposed.summary}`);
+  if (after == null || before === after) return null;
+  return { before, after };
+}
+
+const missingFromFile = /not (addressed|included)|must be taken from the original|which is not included|are in original agreement/i;
+
+export type CurrentSummaries = Pick<ContractTerms, "summary" | "revenueSummary" | "escalationSummary" | "terminationSummary">;
+
+function currentClause(previous: string, amendment: string) {
+  const prior = previous.trim();
+  const next = amendment.trim();
+  if (!next || missingFromFile.test(next)) return prior;
+  if (!prior) return next;
+  if (next.includes(prior) || prior.includes(next)) return next.includes(prior) ? next : prior;
+  const inheritedCue = prior.match(/\$[\d,.]+|\b20\d{2}-\d{2}-\d{2}\b/);
+  // A prior rewrite already restates inherited terms. Concatenating would duplicate them.
+  if (inheritedCue && next.includes(inheritedCue[0])) return next;
+  return `${prior}\n\n${next}`;
+}
+
+/** Keep the inherited deal and drop amendment-only "original not included" language. */
+export function fallbackCurrentSummaries(previous: ContractTerms, applied: ContractTerms, amendment: ContractTerms): CurrentSummaries {
+  const amount = amendmentAmountChange(previous, amendment);
+  const amountNote = amount
+    ? `Amendment update: contract amount ${amount.before == null ? "not stated" : `$${amount.before.toLocaleString("en-US")}`} to a new not-to-exceed total of $${amount.after.toLocaleString("en-US")}.`
+    : "";
+  return {
+    revenueSummary: withNote(currentClause(previous.revenueSummary, amendment.revenueSummary), amountNote),
+    escalationSummary: currentClause(previous.escalationSummary, amendment.escalationSummary),
+    terminationSummary: currentClause(previous.terminationSummary, amendment.terminationSummary),
+    summary: currentClause(previous.summary, amendment.summary),
+  };
+}
+
+export function summariesOf(terms: ContractTerms): CurrentSummaries {
+  return {
+    summary: terms.summary, revenueSummary: terms.revenueSummary,
+    escalationSummary: terms.escalationSummary, terminationSummary: terms.terminationSummary,
+  };
+}
+
+// Version history should count the approved amendment list, not signature-date
+// or document-type differences that every linked file carries.
+export function versionChangeCount(
+  before: ContractTerms | null, after: ContractTerms,
+  version: { relationship?: string | null; amendmentFields?: readonly (keyof ContractTerms)[] | null },
+) {
+  if (version.relationship === "amendment" && version.amendmentFields?.length) return version.amendmentFields.length;
+  return historyDiff(before, after).length;
 }

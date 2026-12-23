@@ -1,9 +1,10 @@
 "use client";
 
-import { compareTerms, consolidateTerms, type TermComparisonRow } from "@/lib/contracts/comparison";
+import { applyAmendment, compareTerms, reviewSummaryFields, type ReviewSummaryField, type TermComparisonRow } from "@/lib/contracts/comparison";
 import { origin, evidence } from "@/lib/contracts/clauseEvidence";
 import type { ContractTerms } from "@/lib/contracts/terms";
 import type { ContractRecord } from "@/lib/contracts/transactions";
+import { inputClass } from "./TermFields";
 
 type Field = keyof ContractTerms;
 export type TermComparisonProps = {
@@ -14,6 +15,7 @@ export type TermComparisonProps = {
   amendment: boolean;
   changedFields: Field[];
   onFieldsChange?: (fields: Field[]) => void;
+  onSummaryChange?: (field: ReviewSummaryField, value: string) => void;
   records: ContractRecord[];
 };
 
@@ -36,12 +38,18 @@ const primary = new Set<Field>([
   "escalationPresent", "escalationType", "escalationCapPct", "escalationAppliesTo",
 ]);
 
+function isSummaryField(field: string): field is ReviewSummaryField {
+  return (reviewSummaryFields as readonly string[]).includes(field);
+}
+
 export function TermComparison({
-  previous, current, proposed, effectiveDate, amendment, changedFields, onFieldsChange, records,
+  previous, current, proposed, effectiveDate, amendment, changedFields, onFieldsChange, onSummaryChange, records,
 }: TermComparisonProps) {
   if (!previous.confirmedTerms) return <p className="text-amber-900">Needs review · Previous version has no confirmed terms.</p>;
   const before = previous.confirmedTerms;
-  const after = amendment ? consolidateTerms(before, proposed, changedFields) : proposed;
+  // Confirmed amendment terms are already the current agreement. Re-applying
+  // would concatenate the previous summaries onto the rewritten current text.
+  const after = amendment && !current.confirmedTerms ? applyAmendment(before, proposed, changedFields) : proposed;
   const rows = compareTerms(before, after);
   const drafts = new Map(amendment ? compareTerms(before, proposed).map((row) => [row.field, row]) : []);
   const byId = new Map(records.map((record) => [record.id, record]));
@@ -51,7 +59,7 @@ export function TermComparison({
   function compare(row: TermComparisonRow) {
     const { field, label, change } = row;
     const apply = changedFields.includes(field);
-    const inherited = amendment && !apply;
+    const inherited = amendment && !apply && field !== "signedDate";
     const draft = drafts.get(field);
     const remove = draft?.missingAfter && !row.missingBefore;
     const old = evidence(origin(previous, field, byId), field, before);
@@ -87,7 +95,11 @@ export function TermComparison({
         <div className="grid grid-cols-[1fr_auto_1fr] gap-2 tabular-nums">
           <span className="min-w-0 text-text-secondary">{row.before}</span>
           <span aria-hidden="true" className="text-text-muted">→</span>
-          <span className="min-w-0">{row.after}{inherited && <span className="text-text-secondary"> · Inherited</span>}</span>
+          {onSummaryChange && isSummaryField(field) && change !== "Unchanged"
+            ? <textarea aria-label={`${label} after`} className={`${inputClass} min-w-0`} rows={6}
+              value={String(after[field] ?? "")}
+              onChange={(event) => onSummaryChange(field as ReviewSummaryField, event.target.value)} />
+            : <span className="min-w-0">{row.after}{inherited && <span className="text-text-secondary"> · Inherited</span>}</span>}
         </div>
         {provisional && <p className="text-text-secondary">Unverified difference: {provisional}</p>}
         {inherited && draft && !draft.missingAfter && draft.after !== row.after &&
@@ -112,9 +124,8 @@ export function TermComparison({
         <p>{previous.title}<br />Effective {previous.effectiveDate || before.startDate || "date not verified"}</p>
         <p>{current.title}<br />Effective {effectiveDate || "date not verified"}</p>
       </div>
-      {amendment && onFieldsChange && <p className="mb-2">
-        Select only the terms this amendment changes. Unchecked terms keep their previous values and sources.
-        Select a blank field only to remove that clause. Select the fee period separately if it changes.
+      {amendment && <p className="mb-2">
+        Unchanged terms keep their previous values and sources. Approved changes update the old values and summaries.
       </p>}
       <p className="mb-2 text-text-secondary">A fringe increase or permission to escalate does not establish a healthcare increase.</p>
       {rows.filter(({ field }) => primary.has(field)).map(compare)}
@@ -124,6 +135,19 @@ export function TermComparison({
         </summary>
         {secondary.map(compare)}
       </details>
+      {onSummaryChange && before.summary.trim() !== after.summary.trim() &&
+        <div className="space-y-1 border-t border-border-hairline py-2 break-words">
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+            <span className="font-medium">Summary</span>
+            <span className="text-text-secondary">Changed</span>
+          </div>
+          <div className="grid grid-cols-[1fr_auto_1fr] gap-2">
+            <span className="min-w-0 text-text-secondary">{before.summary || "Not stated"}</span>
+            <span aria-hidden="true" className="text-text-muted">→</span>
+            <textarea aria-label="Summary after" className={`${inputClass} min-w-0`} rows={6}
+              value={after.summary} onChange={(event) => onSummaryChange("summary", event.target.value)} />
+          </div>
+        </div>}
     </section>
   );
 }

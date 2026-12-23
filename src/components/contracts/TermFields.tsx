@@ -11,7 +11,7 @@ const groups: [string, Key[]][] = [
   ["Document", ["documentType", "executionStatus", "signedDate"]],
   ["Parties", ["clientName", "issiEntityName", "clientState"]],
   ["Category", ["segment", "serviceLines"]],
-  ["Term", ["startDate", "endDate", "initialTermMonths", "renewalType", "renewalTermMonths", "nonRenewalNoticeDays"]],
+  ["Term", ["startDate", "endDate", "initialTermMonths", "renewalType", "renewalTermMonths", "nonRenewalNoticeDays", "nonRenewalNoticeMaxDays"]],
   ["Termination", ["forCauseAllowed", "forCauseCureDays", "withoutCauseAllowed", "withoutCauseNoticeDays", "terminationSummary"]],
   ["Revenue", ["revenueModel", "managementFeeFlat", "managementFeeFlatPeriod", "managementFeePct", "fringePct", "fringeIncludes",
     ...fringeFields, "wagesPassedThrough", "paymentTermsDays", "revenueSummary"]],
@@ -39,6 +39,8 @@ const names: Partial<Record<Key, string>> = {
   fringePct: "Combined fringe (%)", fringeWorkersComp: "Workers’ compensation", fringeWageTax: "Wage tax",
   fringeHealthcare: "Benefits (incl. healthcare)",
   lastHealthcareIncreaseDate: "Last benefits / healthcare increase",
+  nonRenewalNoticeDays: "Notice days (minimum)",
+  nonRenewalNoticeMaxDays: "Notice days (maximum)",
 };
 function escalationPctLabel(type: ContractTerms["escalationType"]) {
   if (type === "cpi_with_minimum") return "Minimum %";
@@ -83,16 +85,17 @@ function SourceInfo({ source, jump }: { source: Source; jump: (page: number) => 
   );
 }
 
-export function TermFields({ terms, extraction, previous, onChange, jump, amendmentFields, focusRate }: {
+export function TermFields({ terms, extraction, previous, onChange, jump, amendmentFields, focusRate, showAll }: {
   focusRate?: boolean;
   terms: ContractTerms; extraction: ContractExtraction | null; previous?: ContractTerms | null;
   amendmentFields?: Key[];
+  showAll?: boolean;
   onChange?: (terms: ContractTerms) => void; jump: (page: number) => void;
 }) {
   const facilities = useFacilityDocs();
   const sources = extraction ? termSources(extraction) : null;
   const attention: Set<Key> = new Set(extraction && onChange ? attentionFields(terms, extraction) : []);
-  const visible = relevantFields(terms);
+  const visible = showAll ? new Set<Key>(groups.flatMap(([, keys]) => keys)) : relevantFields(terms);
   // VersionReview displays the manual fallback beside the calculated date.
   if (onChange) visible.delete("lastHealthcareIncreaseDate");
   const changes = previous ? diffTerms(previous, terms) : [];
@@ -151,7 +154,7 @@ export function TermFields({ terms, extraction, previous, onChange, jump, amendm
             {keys.filter((key) => visible.has(key)).map((key) => {
               const label = key === "escalationCapPct" ? escalationPctLabel(terms.escalationType) : (names[key] ?? human(key));
               const inherited = amendmentFields && !amendmentFields.includes(key) &&
-                !["summary", "documentType", "executionStatus", "lastHealthcareIncreaseDate"].includes(key);
+                !["summary", "documentType", "executionStatus", "lastHealthcareIncreaseDate", "signedDate"].includes(key);
               const source = inherited ? null : sources?.[key as keyof typeof sources];
               const changed = changes.find((change) => change.field === key);
               return (

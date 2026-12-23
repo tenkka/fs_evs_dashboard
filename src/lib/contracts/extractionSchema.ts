@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isValidISODate } from "./dates";
+import { recoveredEffectiveDate } from "./effectiveDate";
 
 // Structured output has no optional or nullable branches. "found" distinguishes
 // an absent clause from an explicit false, zero or empty list.
@@ -11,6 +12,8 @@ const source = {
 const sourced = <T extends z.ZodType>(value: T) => z.object({ found: z.boolean(), value, ...source });
 const text = sourced(z.string());
 const date = sourced(z.string().describe("YYYY-MM-DD, or '' if not found"));
+const missingDate = { found: false, value: "", page: 0, quote: "", confidence: "low" as const };
+const missingNum = { found: false, value: 0, page: 0, quote: "", confidence: "low" as const };
 const num = sourced(z.number());
 const bool = sourced(z.boolean());
 const fringe = z.object({
@@ -31,11 +34,17 @@ export const ContractExtractionSchema = z.object({
   parties: z.object({ clientName: text, issiEntityName: text, clientState: text }),
   segment: sourced(z.enum(["healthcare", "education", "government", "other"])),
   serviceLines: sourced(z.array(z.enum(["food_service", "evs", "other"]))),
-  dates: z.object({ signedDate: date, startDate: date, endDate: date, initialTermMonths: num }),
+  dates: z.object({
+    signedDate: date, startDate: date, endDate: date, initialTermMonths: num,
+    // Older stored extractions omit this. New AI output always includes it.
+    effectiveDate: date.default(missingDate),
+  }),
   renewal: z.object({
     type: sourced(z.enum(["none", "automatic", "evergreen", "option_to_renew", "unknown"])),
     renewalTermMonths: num,
     nonRenewalNoticeDays: num,
+    // Older stored extractions omit this. New AI output always includes it.
+    nonRenewalNoticeMaxDays: num.default(missingNum),
   }),
   termination: z.object({
     forCauseAllowed: bool,
@@ -83,10 +92,14 @@ export function termSources(x: ContractExtraction) {
     ...x.parties,
     segment: x.segment,
     serviceLines: x.serviceLines,
-    ...x.dates,
+    signedDate: x.dates.signedDate,
+    startDate: x.dates.startDate,
+    endDate: x.dates.endDate,
+    initialTermMonths: x.dates.initialTermMonths,
     renewalType: x.renewal.type,
     renewalTermMonths: x.renewal.renewalTermMonths,
     nonRenewalNoticeDays: x.renewal.nonRenewalNoticeDays,
+    nonRenewalNoticeMaxDays: x.renewal.nonRenewalNoticeMaxDays,
     forCauseAllowed: termination.forCauseAllowed,
     forCauseCureDays: termination.forCauseCureDays,
     withoutCauseAllowed: termination.withoutCauseAllowed,
@@ -109,8 +122,49 @@ export function termSources(x: ContractExtraction) {
   };
 }
 
+const NOTICE_WORDS: Record<string, string> = {
+  thirty: "30", forty: "40", sixty: "60", ninety: "90",
+};
+
+function noticeWindowFromQuote(text: string) {
+  const normalized = text.replace(/\b(thirty|forty|sixty|ninety)\b/gi, (word) => NOTICE_WORDS[word.toLowerCase()] ?? word);
+  const moreThenLess = normalized.match(/not more than[^.]{0,48}?(\d+)[^.]{0,32}?not less than[^.]{0,48}?(\d+)/i);
+  if (moreThenLess) {
+    const max = Number(moreThenLess[1]);
+    const min = Number(moreThenLess[2]);
+    if (max > min && min > 0) return { min, max };
+  }
+  const lessThenMore = normalized.match(/not less than[^.]{0,48}?(\d+)[^.]{0,32}?not more than[^.]{0,48}?(\d+)/i);
+  if (lessThenMore) {
+    const min = Number(lessThenMore[1]);
+    const max = Number(lessThenMore[2]);
+    if (max > min && min > 0) return { min, max };
+  }
+  return null;
+}
+
+function readableDate(iso: string) {
+  const date = new Date(`${iso}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
+}
+
+function amountInText(text: string, amount: string) {
+  const plain = amount.replace(/,/g, "");
+  return new RegExp(`\\$?\\s*${plain.replace(/(\d)(?=(\d{3})+$)/g, "$1,?")}(?:\\.0+)?`).test(text)
+    || text.includes(amount) || text.includes(plain);
+}
+
+function rewriteInventedPriorAmount(note: string, corpus: string) {
+  return note.replace(/from\s+\$\s*([\d,]+(?:\.\d{1,2})?)\s+to\s+\$\s*([\d,]+(?:\.\d{1,2})?)/gi, (full, from, to) => {
+    if (amountInText(corpus, from)) return full;
+    return `to $${to}. The prior contract amount is not stated in this file`;
+  });
+}
+
 export function sanitizeExtraction(input: ContractExtraction): ContractExtraction {
   const x = structuredClone(input);
+  x.dates.effectiveDate ??= { ...missingDate };
   const validPage = (page: number) => page >= 1 && page <= x.document.pageCount;
   x.document.illegiblePages = x.document.illegiblePages.filter(validPage);
   for (const [name, field] of Object.entries(termSources(x))) {
@@ -126,6 +180,17 @@ export function sanitizeExtraction(input: ContractExtraction): ContractExtractio
       field.confidence = "low";
     }
   }
+  const effective = x.dates.effectiveDate;
+  if (!validPage(effective.page)) effective.page = 0;
+  effective.quote = effective.quote.slice(0, 300);
+  if (effective.found && !isValidISODate(effective.value)) {
+    effective.found = false;
+    effective.confidence = "low";
+  }
+  if (!effective.found) {
+    const recovered = recoveredEffectiveDate(x);
+    if (recovered) x.dates.effectiveDate = recovered;
+  }
 
   // A stated floor with CPI is a minimum, not a ceiling (and not a zero CPI cap).
   const esc = x.escalation;
@@ -135,11 +200,10 @@ export function sanitizeExtraction(input: ContractExtraction): ContractExtractio
       "Escalation recorded as CPI with minimum %: a numeric floor was stated with CPI (provisional — verify).",
     );
   }
-  // True ceilings can say "more than N% or CPI, whichever is greater" — keep annual_capped.
+  // "Whichever is greater" / "greater of" is a floor even when the sentence also says "will not propose more than".
   const escText = `${esc.summary} ${esc.type.quote} ${esc.capPct.quote}`;
   const looksLikeFloor = /greater of|whichever is greater|not less than/i.test(escText);
-  const looksLikeCeiling = /more than|not to exceed|no more than|shall not exceed|will not propose/i.test(escText);
-  if (esc.type.found && esc.type.value === "annual_capped" && looksLikeFloor && !looksLikeCeiling) {
+  if (esc.type.found && esc.type.value === "annual_capped" && looksLikeFloor) {
     esc.type = { ...esc.type, value: "cpi_with_minimum", confidence: "medium" };
     x.attentionNotes.push(
       "Escalation reclassified from capped to CPI with minimum: wording looks like a floor, not a ceiling.",
@@ -147,6 +211,20 @@ export function sanitizeExtraction(input: ContractExtraction): ContractExtractio
   }
   if (esc.capPct.found && esc.capPct.value === 0) {
     esc.capPct = { ...esc.capPct, found: false, confidence: "low" };
+  }
+
+  x.renewal.nonRenewalNoticeMaxDays ??= { ...missingNum };
+  const noticeWindow = noticeWindowFromQuote(`${x.renewal.nonRenewalNoticeDays.quote} ${x.renewal.type.quote} ${x.renewal.nonRenewalNoticeMaxDays.quote}`);
+  if (noticeWindow) {
+    x.renewal.nonRenewalNoticeDays = {
+      ...x.renewal.nonRenewalNoticeDays, found: true, value: noticeWindow.min, confidence: x.renewal.nonRenewalNoticeDays.confidence === "low" ? "medium" : x.renewal.nonRenewalNoticeDays.confidence,
+    };
+    x.renewal.nonRenewalNoticeMaxDays = {
+      ...x.renewal.nonRenewalNoticeMaxDays, found: true, value: noticeWindow.max,
+      page: x.renewal.nonRenewalNoticeMaxDays.page || x.renewal.nonRenewalNoticeDays.page,
+      quote: x.renewal.nonRenewalNoticeMaxDays.quote || x.renewal.nonRenewalNoticeDays.quote,
+      confidence: "medium",
+    };
   }
 
   // Drop non-renewal notice invented from a mid-term without-cause period (STSH / NFW).
@@ -162,10 +240,32 @@ export function sanitizeExtraction(input: ContractExtraction): ContractExtractio
     (without.found && notice.value === without.value && !talksAboutNonRenewal)
   )) {
     x.renewal.nonRenewalNoticeDays = { ...notice, found: false, confidence: "low" };
+    x.renewal.nonRenewalNoticeMaxDays = { ...x.renewal.nonRenewalNoticeMaxDays, found: false, confidence: "low" };
     x.attentionNotes.push(
       "Non-renewal notice days cleared: matched without-cause termination (or was marked inferred) without non-renewal / option wording.",
     );
   }
+
+  if (x.dates.startDate.found && /on or before/i.test(x.dates.startDate.quote)) {
+    if (x.dates.startDate.confidence === "high") x.dates.startDate.confidence = "medium";
+    x.attentionNotes.push(
+      "Start date uses the latest allowed day: the agreement begins on or before that date.",
+    );
+    const startPattern = new RegExp(`\\b${x.dates.startDate.value}\\b|\\b${readableDate(x.dates.startDate.value)}\\b`, "i");
+    for (const key of ["summary"] as const) {
+      if (x[key] && !/on or before/i.test(x[key])) {
+        x[key] = x[key].replace(startPattern, (match) => `on or before ${match}`);
+      }
+    }
+    for (const summary of [x.revenue, x.escalation, x.termination]) {
+      if (summary.summary && !/on or before/i.test(summary.summary)) {
+        summary.summary = summary.summary.replace(startPattern, (match) => `on or before ${match}`);
+      }
+    }
+  }
+
+  const corpus = Object.values(termSources(x)).map((field) => field.quote).join("\n");
+  x.attentionNotes = x.attentionNotes.map((note) => rewriteInventedPriorAmount(note, corpus));
 
   // One party signed → partly_signed (not fully unsigned, not fully signed).
   if (x.document.executionStatus === "unsigned" && x.dates.signedDate.found && x.dates.signedDate.value) {

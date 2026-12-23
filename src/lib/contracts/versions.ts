@@ -1,5 +1,6 @@
-import { consolidateTerms } from "./comparison";
+import { applyAmendment } from "./comparison";
 import { isValidISODate } from "./dates";
+import { suggestedEffectiveDate } from "./effectiveDate";
 import { rateHistory } from "./healthcare";
 import { billsHealthcare, confirmIssues, fringeApplies, termsDraftZod } from "./terms";
 import type { ContractRecord } from "./transactions";
@@ -21,9 +22,73 @@ export function matchClients<T extends ContractRecord>(docs: T[], name: string |
 export const agreement = (c: ContractRecord) => c.agreementId ?? c.id;
 export const effective = (c: ContractRecord) => c.effectiveDate === undefined ? c.confirmedTerms?.startDate ?? null : c.effectiveDate;
 export const linked = (c: ContractRecord) => !!(c.previousVersionId || c.supersededById);
+
+/** Every document in the same agreement, including superseded originals, amendments, renewals and replacements. */
+export function agreementChain<T extends ContractRecord>(docs: T[], anchor: T): T[] {
+  const ids = new Set<string>([anchor.id]);
+  const queue = [anchor];
+  while (queue.length) {
+    const current = queue.pop()!;
+    const key = agreement(current);
+    for (const doc of docs) {
+      if (ids.has(doc.id)) continue;
+      const related = agreement(doc) === key
+        || doc.previousVersionId === current.id || doc.supersededById === current.id
+        || current.previousVersionId === doc.id || current.supersededById === doc.id;
+      if (!related) continue;
+      ids.add(doc.id);
+      queue.push(doc);
+    }
+  }
+  return docs.filter((doc) => ids.has(doc.id));
+}
 export function timeline<T extends ContractRecord>(docs: T[], anchor: ContractRecord) {
   return docs.filter((d) => d.confirmedTerms && agreement(d) === agreement(anchor))
     .sort((a, b) => (effective(a) ?? "").localeCompare(effective(b) ?? ""));
+}
+
+type LinkChoice = ContractRecord["relationship"] | "duplicate" | null | undefined;
+
+/** Every document tied to this agreement or to the relationship chosen in review. */
+export function linkedDocuments<T extends ContractRecord>(
+  docs: T[],
+  current: T,
+  relatedId?: string | null,
+  relationship?: LinkChoice,
+): T[] {
+  const rel = relationship ?? current.relationship ?? null;
+  const related = relatedId ? docs.find((d) => d.id === relatedId && d.id !== current.id) : undefined;
+  const byId = new Map<string, T>();
+  if (current.confirmedTerms || current.agreementId) {
+    for (const item of timeline(docs, current)) byId.set(item.id, item);
+  }
+  // Review can link a renewal, amendment, replacement, duplicate, or optional same-client file.
+  if (related && rel) {
+    if (related.confirmedTerms) {
+      for (const item of timeline(docs, related)) byId.set(item.id, item);
+    }
+    byId.set(related.id, related);
+  }
+  byId.set(current.id, current);
+  return [...byId.values()].sort((a, b) => {
+    const left = effective(a) ?? "";
+    const right = effective(b) ?? "";
+    if (!left && right) return 1;
+    if (left && !right) return -1;
+    return left.localeCompare(right) || a.uploadedAt.getTime() - b.uploadedAt.getTime();
+  });
+}
+
+export function documentKind(c: Pick<ContractRecord, "relationship" | "terms" | "confirmedTerms">) {
+  if (c.relationship === "amendment") return "Amendment";
+  if (c.relationship === "renewal") return "Renewal";
+  if (c.relationship === "replacement") return "Replacement agreement";
+  if (c.relationship === "independent") return "Original agreement";
+  const type = c.confirmedTerms?.documentType ?? c.terms?.documentType;
+  if (type === "amendment") return "Amendment";
+  if (type === "renewal") return "Renewal";
+  if (type === "proposal") return "Proposal";
+  return "Original agreement";
 }
 
 // Projection is synchronous: even if no admin was signed in at midnight,
@@ -37,6 +102,7 @@ export function resolveVersions(records: ContractRecord[], today: string): Contr
   }
   return records.map((c) => {
     if (c.status === "archived" || !c.confirmedTerms || (c.status === "scheduled" && (!c.effectiveDate || c.effectiveDate > today))) return c;
+    if (["queued", "processing", "needs_review", "failed"].includes(c.status)) return c;
     if (current.get(agreement(c)) !== c) return { ...c, status: "archived", archivedReason: "superseded" };
     return c.status === "scheduled" ? { ...c, status: "active" } : c;
   });
@@ -44,6 +110,7 @@ export function resolveVersions(records: ContractRecord[], today: string): Contr
 
 export function initialVersion(c: ContractRecord, terms: ContractTerms): VersionDraft {
   const draft = c.versionDraft;
+  const relationship = draft?.relationship ?? c.relationship ?? (c.confirmedTerms ? "independent" : null);
   return {
     relationship: c.relationship ?? (c.confirmedTerms ? "independent" : null),
     targetId: c.previousVersionId ?? null,
@@ -51,8 +118,10 @@ export function initialVersion(c: ContractRecord, terms: ContractTerms): Version
     manualDate: c.healthcareHistory ? c.manualDate ?? null : terms.lastHealthcareIncreaseDate,
     manualReason: c.manualReason ?? "",
     amendmentFields: c.amendmentFields ?? [],
+    changesApproved: !!(c.confirmedTerms && c.relationship === "amendment"),
+    summariesRewritten: !!(c.confirmedTerms && c.relationship === "amendment" && c.status !== "needs_review"),
     ...draft,
-    effectiveDate: draft ? draft.effectiveDate : c.confirmedTerms ? effective(c) : terms.startDate,
+    effectiveDate: draft?.effectiveDate || (c.confirmedTerms ? effective(c) : suggestedEffectiveDate(c.extraction, terms, relationship)),
   };
 }
 
@@ -71,8 +140,12 @@ export function reviewContext(records: ContractRecord[], c: ContractRecord, draf
 }
 
 export function reviewedTerms(previous: ContractRecord | undefined, raw: ContractTerms, draft: VersionDraft) {
-  const terms = draft.relationship === "amendment" && previous?.confirmedTerms
-    ? consolidateTerms(previous.confirmedTerms, raw, draft.amendmentFields ?? []) : { ...raw };
+  const applied = draft.relationship === "amendment" && previous?.confirmedTerms
+    ? applyAmendment(previous.confirmedTerms, raw, draft.amendmentFields ?? []) : { ...raw };
+  const terms = draft.summariesRewritten && draft.relationship === "amendment"
+    ? { ...applied, summary: raw.summary, revenueSummary: raw.revenueSummary,
+      escalationSummary: raw.escalationSummary, terminationSummary: raw.terminationSummary }
+    : applied;
   const history = rateHistory(previous, terms, draft.effectiveDate, draft.manualDate ?? null);
   return { terms: { ...terms, lastHealthcareIncreaseDate: history.lastIncrease }, history };
 }
@@ -106,8 +179,8 @@ export function planVersions(records: ContractRecord[], c: ContractRecord, raw: 
   }
   if (previous && previous.id !== draft.targetId) throw new VersionError("Select the immediately preceding version shown in the comparison.");
   if (!previous && next && !linked(c) && next.id !== draft.targetId) throw new VersionError("Select the earliest version to insert an older original.");
-  if (relationship === "amendment" && (!previous || !draft.amendmentFields?.length)) {
-    throw new VersionError("Select the previous agreement and the clauses this amendment changes.");
+  if (relationship === "amendment" && (!previous || (!c.confirmedTerms && !draft.changesApproved))) {
+    throw new VersionError("Confirm the amendment change list before confirming.");
   }
   // An amendment can inherit its model. When controls are hidden, retain only
   // previously confirmed evidence, not an unfinished correction from the form.
@@ -153,6 +226,7 @@ export function planVersions(records: ContractRecord[], c: ContractRecord, raw: 
     const { terms, history } = reviewedTerms(prior, input, {
       relationship: kind, targetId: prior?.id ?? null, effectiveDate: start,
       amendmentFields: item.amendmentFields ?? [], manualDate: override,
+      summariesRewritten: item.id === c.id ? !!draft.summariesRewritten : !!(existing && kind === "amendment"),
     });
     const confirmedTerms = termsDraftZod.parse(terms);
     const issues = confirmIssues(confirmedTerms);

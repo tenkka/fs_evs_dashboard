@@ -8,7 +8,7 @@ type Field = keyof ContractTerms;
 export function origin<T extends ContractRecord>(previous: T, field: Field, records: Map<string, T>) {
   let record: T | undefined = previous;
   const visited = new Set<string>();
-  while (record?.relationship === "amendment" && !record.amendmentFields?.includes(field)) {
+  while (record?.relationship === "amendment" && field !== "signedDate" && !record.amendmentFields?.includes(field)) {
     if (!record.previousVersionId || visited.has(record.id)) return undefined;
     visited.add(record.id);
     record = records.get(record.previousVersionId);
@@ -26,9 +26,10 @@ export function evidence(record: ContractRecord | undefined, field: Field, terms
   else if (field === "facilityId" || field.endsWith("Summary")) return { record, source, issue };
   else if (!source?.found) issue = "No supporting extraction";
   else if (source.confidence === "low") issue = "Low confidence";
-  else if (extraction?.attentionNotes.some((note) => /\b(conflict|contradict|inconsisten|discrepan)/i.test(note))) {
-    issue = "Possible conflict in document notes";
-  } else {
+  else {
+    // Document-wide notes, such as duplicated section numbers, are not a
+    // conflict on every inherited clause. Conflicting extraction is already
+    // recorded as low confidence on the field itself.
     const matches = "basis" in source
       ? value && typeof value === "object" && "basis" in value && value.basis === source.basis && value.value === source.value
       : Array.isArray(value) && Array.isArray(source.value)

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { isValidISODate } from "./dates";
-import { ContractExtractionSchema, termSources, type ContractExtraction } from "./extractionSchema";
+import { ContractExtractionSchema, sanitizeExtraction, termSources, type ContractExtraction } from "./extractionSchema";
+import { suggestedEffectiveDate } from "./effectiveDate";
 import type { ContractDoc } from "./types";
 
 const fields = ContractExtractionSchema.shape;
@@ -35,6 +36,7 @@ export const termsDraftZod = z.object({
   renewalType: fields.renewal.shape.type.shape.value.nullable(),
   renewalTermMonths: count,
   nonRenewalNoticeDays: count,
+  nonRenewalNoticeMaxDays: count.optional().transform((value) => value ?? null),
   forCauseAllowed: flag,
   forCauseCureDays: count,
   withoutCauseAllowed: flag,
@@ -65,6 +67,7 @@ export type ContractTerms = z.output<typeof termsDraftZod>;
 type Field = keyof ContractTerms;
 
 export function toTerms(x: ContractExtraction, keep?: ContractTerms | null): ContractTerms {
+  x = sanitizeExtraction(x);
   const values = Object.entries(termSources(x)).map(([key, item]) => {
     if (!item.found) return [key, null];
     return [key, "basis" in item ? { basis: item.basis, value: item.value } : item.value];
@@ -98,7 +101,11 @@ export function extractedDraft(current: ContractDoc, extraction: ContractExtract
   return {
     terms, pendingFacilityId: null,
     ...(!current.extractedAt && current.versionDraft && {
-      versionDraft: { ...current.versionDraft, effectiveDate: current.versionDraft.effectiveDate ?? terms.startDate },
+      versionDraft: {
+        ...current.versionDraft,
+        effectiveDate: current.versionDraft.effectiveDate
+          ?? suggestedEffectiveDate(extraction, terms, current.versionDraft.relationship),
+      },
     }),
     ...(legacyCorrection && { manualRate: true, manualReason: "Previously confirmed rate differs from extraction" }),
     title: current.titleEdited ? current.title : terms.clientName || current.fileName,
@@ -166,7 +173,10 @@ export function hasPassThroughBilling(t: ContractTerms): boolean {
 export function relevantFields(t: ContractTerms): Set<Field> {
   const visible = new Set<Field>(termsDraftZod.keyof().options);
   const hide = (...keys: Field[]) => keys.forEach((key) => visible.delete(key));
-  if (t.renewalType === "none") hide("renewalTermMonths", "nonRenewalNoticeDays");
+  if (t.renewalType === "none") hide("renewalTermMonths", "nonRenewalNoticeDays", "nonRenewalNoticeMaxDays");
+  if (t.nonRenewalNoticeMaxDays == null || (t.nonRenewalNoticeDays != null && t.nonRenewalNoticeMaxDays <= t.nonRenewalNoticeDays)) {
+    hide("nonRenewalNoticeMaxDays");
+  }
   if (t.escalationType !== "annual_capped" && t.escalationType !== "cpi_with_minimum") hide("escalationCapPct");
   if (t.forCauseAllowed === false) hide("forCauseCureDays");
   if (t.withoutCauseAllowed === false) hide("withoutCauseNoticeDays");

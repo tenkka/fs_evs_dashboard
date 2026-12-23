@@ -39,7 +39,7 @@ export const alerts = {
 export function alertLabel(c: ContractView): string {
   const state = c.alertState;
   if (!state) return "—";
-  if (state === "overdue") return "Notice deadline passed";
+  if (state === "overdue") return c.confirmedTerms?.renewalType === "option_to_renew" ? "Option window passed" : "Notice deadline passed";
   const base = alerts[state];
   const days = c.keyDates?.daysLeft;
   if (c.urgency === "critical" && state !== "expired") {

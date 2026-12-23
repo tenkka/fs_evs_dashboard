@@ -42,26 +42,28 @@ export default function ContractPage() {
   const contract = contracts?.find((c) => c.id === contractId);
   const reviews = (contracts ?? []).filter((c) => c.status === "needs_review")
     .sort((a, b) => a.uploadedAt.getTime() - b.uploadedAt.getTime());
+  const reviewing = !!contract && contract.status === "needs_review" && !!contract.terms;
   return (
-    <main className="flex-1 space-y-5 p-5 text-sm text-text-primary [contain:inline-size]">
-      <Link href="/contracts" className="inline-flex items-center gap-2 text-series-1 hover:underline">
+    <main className="flex h-full min-h-0 flex-1 flex-col gap-4 overflow-hidden p-5 text-sm text-text-primary [contain:inline-size]">
+      <Link href="/contracts" className="inline-flex shrink-0 items-center gap-2 text-series-1 hover:underline">
         <ArrowLeft className="h-4 w-4" /> Contract Management System
       </Link>
       {error ? <p role="alert" className="text-status-critical">{error}</p>
         : !contract ? <p role="status">{!contracts ? "Loading contract…" : "Contract not found."}</p> : (
-        <section key={contract.id} className="space-y-4">
-          <div className="flex flex-wrap items-center gap-3">
+        <section key={contract.id} className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden">
+          <div className="flex shrink-0 flex-wrap items-center gap-3">
             <h1 className="break-all text-lg font-semibold">{contract.title}</h1>
             <StatusChip contract={contract} />
             {contract.alertState && <AlertChip contract={contract} />}
             {contract.legacyReasons.length > 0 && <LegacyChip contract={contract} />}
           </div>
-          <p className="break-all text-text-secondary">
+          <p className="shrink-0 break-all text-text-secondary">
             {contract.fileName} · Uploaded by {contract.uploadedByName} on {contract.uploadedAt.toLocaleDateString("en-US")}
           </p>
-          {contract.status === "needs_review" && contract.terms
-            ? <ReviewForm contract={contract} initial={contract.terms} reviews={reviews} />
-            : contract.confirmedTerms ? <ContractOverview contract={contract} /> : <Processing contract={contract} />}
+          {reviewing
+            ? <ReviewForm contract={contract} initial={contract.terms!} reviews={reviews} fill />
+            : contract.confirmedTerms ? <ContractOverview contract={contract} />
+              : <div className="min-h-0 flex-1 space-y-4 overflow-y-auto"><Processing contract={contract} /></div>}
         </section>
       )}
     </main>

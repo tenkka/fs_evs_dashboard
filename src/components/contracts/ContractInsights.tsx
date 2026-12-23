@@ -84,7 +84,10 @@ export function ContractInsights({ contract: c, versions, jump, edit, disabled }
             ["Signed", t.signedDate ? `${t.signedDate}${t.executionStatus ? ` · ${human(t.executionStatus)}` : ""}`
               : (t.executionStatus ? human(t.executionStatus) : "Not recorded")],
             ["Alert from", dates.alertDate ?? (dates.rolling ? "Rolling term" : "Not calculated")],
-            ["Notice deadline", dates.noticeDeadline ? `${dates.noticeDeadline} · ${t.nonRenewalNoticeDays} days` : "Not calculated"],
+            [t.renewalType === "option_to_renew" ? "Option exercise deadline" : "Notice deadline", dates.noticeDeadline
+              ? `${dates.noticeDeadline} · ${t.nonRenewalNoticeMaxDays && t.nonRenewalNoticeDays && t.nonRenewalNoticeMaxDays > t.nonRenewalNoticeDays
+                ? `${t.nonRenewalNoticeDays}–${t.nonRenewalNoticeMaxDays}` : t.nonRenewalNoticeDays} days`
+              : "Not calculated"],
           ].map(([key, value]) => <div key={key}>
             <dt className="text-text-secondary">{key}</dt>
             <dd className="mt-1 font-medium tabular-nums">{value}</dd>
