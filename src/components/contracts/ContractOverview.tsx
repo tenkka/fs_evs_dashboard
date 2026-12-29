@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useAppDialog } from "@/components/AppDialog";
 import { useAuthedUser } from "@/lib/UserContext";
 import { archiveContract, unarchiveContract } from "@/lib/contracts/contracts";
@@ -17,18 +18,21 @@ import { LinkedContractViewer } from "./LinkedContractViewer";
 import { ContractActions } from "./ContractActions";
 import { ContractInsights } from "./ContractInsights";
 import { HistoryTab } from "./HistoryTab";
+import { NotesTab } from "./NotesTab";
 import { RevenueTab } from "./RevenueTab";
 import { ReviewForm } from "./ReviewForm";
 import { TermComparison } from "./TermComparison";
 import { button, human, TermFields } from "./TermFields";
 
-const tabs = ["Overview", "Revenue", "Document", "Version history", "History"] as const;
+const tabs = ["Overview", "Revenue", "Document", "Version history", "Attach Notes", "History"] as const;
 type Reason = NonNullable<ContractView["archivedReason"]>;
 
 export function ContractOverview({ contract: c }: { contract: ContractView }) {
   const { persona } = useAuthedUser();
   const { confirm } = useAppDialog();
+  const router = useRouter();
   const [tab, setTab] = useState<typeof tabs[number]>("Overview");
+  const [notesDirty, setNotesDirty] = useState(false);
   const [editing, setEditing] = useState<"general" | "rate" | "date" | null>(null);
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -50,6 +54,13 @@ export function ContractOverview({ contract: c }: { contract: ContractView }) {
     setError(false);
     try { await action(); } catch { setError(true); } finally { setBusy(false); }
   }
+  async function leaveNotes(next: () => void) {
+    if (notesDirty && !await confirm({
+      title: "Discard changes", message: "You have unsaved notes. Leave and discard them?", confirmLabel: "Discard", danger: true,
+    })) return;
+    setNotesDirty(false);
+    next();
+  }
   function jump(page: number) {
     viewer.jump(page);
     setDocPage(page);
@@ -64,13 +75,13 @@ export function ContractOverview({ contract: c }: { contract: ContractView }) {
       {c.status === "scheduled" && <p>Scheduled for {c.effectiveDate}. Excluded from current alerts, revenue and reports.</p>}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <nav aria-label="Contract details" className="flex flex-wrap gap-2">
-          {tabs.map((name) => <button key={name} aria-pressed={tab === name} onClick={() => setTab(name)}
+          {tabs.map((name) => <button key={name} aria-pressed={tab === name} onClick={() => { if (name !== tab) void leaveNotes(() => setTab(name)); }}
             className={`border-b-2 px-3 py-2 font-medium ${tab === name ? "border-series-1 text-series-1" : "border-transparent text-text-secondary"}`}>
             {name}
           </button>)}
         </nav>
         <div className="flex flex-wrap items-center gap-2">
-          {!archived && <button className={button} disabled={busy || running} title={hint} onClick={() => setEditing("general")}>Edit</button>}
+          {!archived && <button className={button} disabled={busy || running} title={hint} onClick={() => void leaveNotes(() => setEditing("general"))}>Edit</button>}
           <ContractActions contract={c} disabled={busy} />
           {!c.supersededById && c.status !== "scheduled" && (archived ? <button className={button} disabled={busy} onClick={() => perform(() => unarchiveContract(c, persona))}>Unarchive</button>
             : <select className={button} title={hint} aria-label="Archive reason" value="" disabled={busy || running || c.status === "failed"}
@@ -104,6 +115,8 @@ export function ContractOverview({ contract: c }: { contract: ContractView }) {
             amendmentFields={c.relationship === "amendment" ? c.amendmentFields : undefined} />
         </>}
         {tab === "Revenue" && <RevenueTab contract={c} />}
+        {tab === "Attach Notes" && <NotesTab contract={c} contracts={contracts ?? []} onDirty={setNotesDirty}
+          onOpenDocument={(id, page) => void leaveNotes(() => id === c.id ? jump(page ?? 1) : router.push(`/contracts/${id}`))} />}
         {tab === "History" && <HistoryTab id={c.id} />}
         {tab === "Version history" && <ol className="space-y-4">
           {versions.map((v, i) => {

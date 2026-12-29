@@ -5,6 +5,11 @@ export const CONTRACT_COLLECTIONS = {
   contracts: "contracts",
   history: "history",
   reports: "contractReports",
+  notes: "notes",
+  noteSummaries: "noteSummaries",
+  tasks: "contractTasks",
+  messages: "messages",
+  taskAccess: "contractTaskAccess",
 } as const;
 export const CONTRACT_STORAGE_ROOTS = ["contracts/", "contractReports/"] as const;
 

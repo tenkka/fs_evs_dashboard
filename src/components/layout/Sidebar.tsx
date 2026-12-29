@@ -18,12 +18,14 @@ import {
   Bot,
   FolderOpen,
   FileSignature,
+  ListChecks,
   PanelLeftClose,
   PanelLeftOpen,
 } from "lucide-react";
 import clsx from "clsx";
 import { useAuthedUser } from "@/lib/UserContext";
 import { useContractAttentionCount } from "@/lib/contracts/contractsStore";
+import { useUnreadTaskCount } from "@/lib/contracts/tasks";
 import type { Role } from "@/lib/auth";
 import { AccountMenu } from "./AccountMenu";
 
@@ -35,6 +37,7 @@ const navItems: { href: string; label: string; employeeLabel?: string; icon: typ
   { href: "/", label: "Overview", icon: LayoutDashboard, roles: ["manager", "admin"] },
   { href: "/file-manager", label: "File Manager", icon: FolderOpen, roles: ["admin"] },
   { href: "/contracts", label: "Contract Management System", icon: FileSignature, roles: ["admin"] },
+  { href: "/tasks", label: "Tasks", icon: ListChecks, roles: ["employee", "manager", "admin"] },
   { href: "/employees", label: "Employees", icon: Users, roles: ["manager", "admin"] },
   { href: "/timesheet", label: "Timesheet", icon: Clock, roles: ["employee", "manager", "admin"] },
   { href: "/scheduling", label: "Scheduling", icon: CalendarRange, roles: ["employee", "manager", "admin"] },
@@ -51,6 +54,7 @@ export function Sidebar() {
   const pathname = usePathname();
   const { persona } = useAuthedUser();
   const attention = useContractAttentionCount(persona.role === "admin");
+  const unreadTasks = useUnreadTaskCount();
   const visibleItems = navItems.filter((item) => item.roles.includes(persona.role));
   const [collapsed, setCollapsed] = useState(false);
 
@@ -134,6 +138,11 @@ export function Sidebar() {
               {item.href === "/contracts" && attention > 0 && (
                 <span className="shrink-0 rounded-full bg-status-critical px-2 py-0.5 text-xs font-medium text-white">
                   {attention}
+                </span>
+              )}
+              {item.href === "/tasks" && unreadTasks > 0 && (
+                <span aria-label={`${unreadTasks} unread`} className="shrink-0 rounded-full bg-series-1 px-2 py-0.5 text-xs font-medium text-white">
+                  {unreadTasks}
                 </span>
               )}
             </Link>

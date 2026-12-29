@@ -59,3 +59,6 @@ next-env.d.ts
 
 # local test screenshots
 rbac_*.png
+
+# local docs and Firebase rules
+/docs/

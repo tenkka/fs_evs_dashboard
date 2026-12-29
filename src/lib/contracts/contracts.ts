@@ -1,6 +1,6 @@
 "use client";
 
-import { collection, doc, getDocs, runTransaction, serverTimestamp, type WithFieldValue } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, query, runTransaction, serverTimestamp, where, type WithFieldValue } from "firebase/firestore";
 import { getBlob, getDownloadURL, ref, uploadBytesResumable } from "firebase/storage";
 import { extensionOf, safeStorageName } from "../assistant/fileTypes";
 import type { Persona } from "../auth";
@@ -106,14 +106,43 @@ function ownedPath(c: { id: string }, path: string) {
   return path;
 }
 
-export async function getViewerSource(c: Pick<ContractRecord, "id" | "viewerPath">) {
+export async function getViewerSource(c: Pick<ContractRecord, "id" | "viewerPath">, blobOnly = false) {
   if (!storage || !c.viewerPath) throw new Error("No preview available.");
   const target = ref(storage, ownedPath(c, c.viewerPath));
   try {
     return { mode: "blob" as const, url: URL.createObjectURL(await getBlob(target)) };
-  } catch {
+  } catch (error) {
+    // Download links outlive task access, so task viewers never fall back to them.
+    if (blobOnly) throw error;
     return { mode: "url" as const, url: await getDownloadURL(target) };
   }
+}
+
+/** Notes, summaries, tasks and PDF grants that belong to a contract being deleted. */
+async function purgeNotes(c: ContractRecord) {
+  if (!db) throw new Error("Database unavailable.");
+  const firestore = db;
+  const parent = doc(firestore, CONTRACT_COLLECTIONS.contracts, c.id);
+  const read = async <T,>(pending: Promise<T>) => {
+    try { return await pending; } catch (error) {
+      // Before the notes rules are published these collections cannot hold anything.
+      if (error instanceof Error && "code" in error && error.code === "permission-denied") return null;
+      throw error;
+    }
+  };
+  const [notes, summaries, tasks] = await Promise.all([
+    read(getDocs(collection(parent, CONTRACT_COLLECTIONS.notes))),
+    read(getDocs(collection(parent, CONTRACT_COLLECTIONS.noteSummaries))),
+    read(getDocs(query(collection(firestore, CONTRACT_COLLECTIONS.tasks), where("contractId", "==", c.id)))),
+  ]);
+  if (tasks?.docs.length) {
+    const live = (await getDoc(parent)).data();
+    if (!live?.deleting || live.storagePath !== c.storagePath) throw new Error("Contract changed.");
+    const { purgeTask } = await import("./tasks");
+    for (const task of tasks.docs) await purgeTask(firestore, task.id);
+  }
+  const grants = await read(getDocs(query(collection(firestore, CONTRACT_COLLECTIONS.taskAccess), where("contractId", "==", c.id))));
+  return [...(notes?.docs ?? []), ...(summaries?.docs ?? []), ...(grants?.docs ?? [])];
 }
 
 async function purgeContract(c: ContractRecord) {
@@ -121,9 +150,10 @@ async function purgeContract(c: ContractRecord) {
   const parent = doc(db, CONTRACT_COLLECTIONS.contracts, c.id);
   const history = collection(parent, CONTRACT_COLLECTIONS.history);
   const original = ownedPath(c, c.storagePath);
+  const related = await purgeNotes(c);
   await deleteOwnObject(original);
   if (c.kind === "docx") await deleteOwnObject(`${CONTRACT_COLLECTIONS.contracts}/${c.id}/converted.pdf`);
-  const events = [...(await getDocs(history)).docs];
+  const events = [...(await getDocs(history)).docs, ...related];
   // The same hash can be uploaded again after deletion. Never let an old
   // cleanup retry delete the new record or its history.
   do {
