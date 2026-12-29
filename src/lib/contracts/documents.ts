@@ -87,7 +87,9 @@ export const contractDocument: z.ZodType<ContractDoc> = z.object({
 export const historyDocument: z.ZodType<ContractHistoryEvent> = z.object({
   type: z.enum(["uploaded", "processing_started", "processing_released", "converted", "extracted", "processing_failed", "draft_saved", "confirmed", "edited",
     "rerun_ai", "rerun_discarded", "retried", "archived", "unarchived", "revenue_calculated",
-    "version_linked", "superseded", "scheduled", "activated"]),
+    "version_linked", "superseded", "scheduled", "activated",
+    "note_saved", "note_summary_generated", "task_assigned", "task_participant_added",
+    "task_participant_removed", "task_closed", "note_emailed"]),
   byUid: optionalString,
   byName: z.string(),
   at: timestamp,

@@ -5,7 +5,7 @@ import { getViewerSource } from "@/lib/contracts/contracts";
 import type { ContractView } from "@/lib/contracts/list";
 
 type Source = Awaited<ReturnType<typeof getViewerSource>>;
-export function useViewer(contract: ContractView, initialPage = 1) {
+export function useViewer(contract: Pick<ContractView, "id" | "viewerPath">, initialPage = 1, blobOnly = false) {
   const [source, setSource] = useState<Source | null>();
   const { id, viewerPath } = contract;
   const stamp = `${id}:${initialPage}`;
@@ -17,7 +17,7 @@ export function useViewer(contract: ContractView, initialPage = 1) {
     if (!viewerPath) return;
     let active = true;
     let objectUrl: string | undefined;
-    getViewerSource({ id, viewerPath }).then((value) => {
+    getViewerSource({ id, viewerPath }, blobOnly).then((value) => {
       if (value.mode === "blob") {
         if (!active) URL.revokeObjectURL(value.url);
         else objectUrl = value.url;
@@ -28,7 +28,7 @@ export function useViewer(contract: ContractView, initialPage = 1) {
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [id, viewerPath]);
+  }, [id, viewerPath, blobOnly]);
   return { source, page, jump: (number: number) => {
     if (source?.mode === "url") window.open(`${source.url}#page=${number}`, "_blank", "noopener,noreferrer");
     else setPage(number);
